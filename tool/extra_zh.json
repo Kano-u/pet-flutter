@@ -1,0 +1,21 @@
+{
+  "botsPetNeedPermission": "需要悬浮窗权限",
+  "botsPetAutoTuck": "自动缩边",
+  "botsPetAutoTuckSubtitle": "闲一会儿后缩到屏幕边上，偶尔探头",
+  "botsPetRoam": "跳跳游走",
+  "botsPetRoamSubtitle": "闲着时在屏幕上跳着换个位置",
+  "botsPetInteractGroup": "互动与显示",
+  "botsPetImportSource": "内置 3 只宠物；导入自己的宠物用 zip（pack.json + 序列帧 PNG）。长按导入的宠物可删除。",
+  "mcpSectionTitle": "Agent 控制",
+  "mcpAllow": "允许 Agent 控制桌宠",
+  "mcpRunning": "运行中 · 端口 {port}",
+  "mcpOff": "关闭",
+  "mcpNeedsPet": "打开桌宠后启用",
+  "mcpFailed": "启动失败：{reason}",
+  "mcpAddress": "局域网地址",
+  "mcpAdbHint": "或通过 USB：adb forward tcp:8765 tcp:8765，然后访问 http://127.0.0.1:8765/mcp",
+  "mcpFooter": "Agent 可用 MCP 查看桌宠状态、切换动作、让它说话。",
+  "aboutTitle": "关于",
+  "aboutVersion": "版本",
+  "aboutCredit": "界面设计源自 dsh-go（AGPL-3.0）"
+}

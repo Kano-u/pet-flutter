@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">小鲸鱼</string>
+    <string name="title_pets">小鲸鱼</string>
+    <string name="show_pet">显示桌宠</string>
+    <string name="show_pet_sub_permission">需要允许显示在其他应用上层</string>
+    <string name="show_pet_sub_off">开启后，桌宠会出现在屏幕上</string>
+    <string name="show_pet_sub_on">离开此页面后即可看到桌宠</string>
+    <string name="show_pet_sub_hidden_today">已隐藏至今天 %1$s</string>
+    <string name="show_pet_sub_hidden_tomorrow">明天 %1$s 恢复显示</string>
+    <string name="show_pet_sub_revoked">悬浮窗权限已关闭，点击重新授权</string>
+    <string name="restore">恢复显示</string>
+
+    <string name="section_pets">宠物</string>
+    <string name="import_pet">导入</string>
+    <string name="pet_import_hint">长按导入的宠物可删除</string>
+    <string name="pet_deepy">Deepy 小鲸鱼</string>
+    <string name="pet_whale_girl">鲸娘</string>
+    <string name="pet_pink_fish">小粉鱼</string>
+    <string name="pet_preview_loading_failed">宠物资源加载失败</string>
+    <string name="restore_default_pet">恢复默认小鲸鱼</string>
+
+    <string name="pet_size">大小</string>
+    <string name="size_small">小</string>
+    <string name="size_medium">中</string>
+    <string name="size_large">大</string>
+    <string name="size_custom">自定义</string>
+    <string name="custom_size">自定义大小</string>
+    <string name="custom_size_value">%1$d dp</string>
+
+    <string name="section_interaction">互动与显示</string>
+    <string name="quiet_mode">安静模式</string>
+    <string name="quiet_subtitle">只做动作，不冒气泡</string>
+    <string name="fade_idle">闲置时变淡</string>
+    <string name="fade_idle_hint">闲置 10 秒后降低透明度</string>
+    <string name="auto_tuck">自动缩边</string>
+    <string name="auto_tuck_hint">闲置 30 秒后藏到屏幕边缘</string>
+    <string name="roam_hop">跳跳游走</string>
+    <string name="roam_hop_hint">开启后偶尔像鲸鱼一样跳到屏幕各处</string>
+
+    <string name="menu_change_pet">换宠物</string>
+    <string name="menu_hide_hour">藏起来 1 小时</string>
+    <string name="menu_settings">宠物设置</string>
+    <string name="hide_to_tomorrow_hint">松手后隐藏至明天</string>
+
+    <string name="bubble_welcome">你好呀，我来陪你啦～</string>
+    <string name="bubble_here">我在这儿呢～</string>
+    <string name="bubble_play">嘿嘿～</string>
+    <string name="bubble_tap_left">左边也摸摸～</string>
+    <string name="bubble_tap_right">右边也要～</string>
+    <string name="bubble_tap_comfy">好舒服～</string>
+    <string name="bubble_tickle">咯咯～好痒！</string>
+    <string name="bubble_giggle">咯咯～</string>
+
+    <string name="notif_channel">桌宠悬浮</string>
+    <string name="notif_channel_desc">桌宠运行时的常驻通知</string>
+    <string name="notif_running">桌宠已开启</string>
+    <string name="notif_hidden_today">桌宠已隐藏至 %1$s</string>
+    <string name="notif_hidden_tomorrow">桌宠将在明天恢复</string>
+    <string name="notif_pack_failed">宠物包加载失败，打开设置恢复默认</string>
+    <string name="notif_close_pet">关闭桌宠</string>
+
+    <string name="delete_imported_title">删除「%1$s」？</string>
+    <string name="delete_imported_message">只会删掉导入的宠物包。</string>
+    <string name="delete">删除</string>
+    <string name="cancel">取消</string>
+    <string name="import_not_zip">这不是 zip 文件</string>
+    <string name="import_no_pack">zip 里没有 pack.json</string>
+    <string name="import_bad_pack">pack.json 有问题：%1$s</string>
+    <string name="import_missing_sheet">zip 里少了序列帧图 %1$s</string>
+    <string name="import_bad_sheet">序列帧图不对：%1$s（要完整的 PNG，每边不超过 4096 像素，每一帧都在图内）</string>
+    <string name="import_too_large">这个宠物包太大了</string>
+    <string name="import_storage">没能存到手机上，再试一次</string>
+    <string name="import_done">「%1$s」来了</string>
+    <string name="import_replaced">「%1$s」换成了新的</string>
+    <string name="overlay_settings_missing">这个系统没有悬浮窗授权页面，请到应用信息里手动开启悬浮权限。</string>
+    <string name="overlay_add_failed">无法显示悬浮窗，请检查悬浮窗权限</string>
+
+    <string name="a11y_interact">和宠物互动</string>
+    <string name="a11y_more">更多</string>
+    <string name="a11y_select_pet">选择 %1$s</string>
+    <string name="a11y_import_pet">导入宠物</string>
+    <string name="a11y_preview">当前宠物预览，点击互动</string>
+    <string name="mcp_title">Agent 控制（MCP）</string>
+    <string name="mcp_toggle">允许 Agent 控制桌宠</string>
+    <string name="mcp_off_subtitle">通过 MCP 让 Agent 设置桌宠状态和气泡</string>
+    <string name="mcp_needs_pet">请先开启「显示桌宠」，开启后生效</string>
+    <string name="mcp_running">已在 0.0.0.0:%1$d 端口监听 · 局域网可访问</string>
+    <string name="mcp_starting">正在启动 MCP 服务…</string>
+    <string name="mcp_connect_lan">局域网：http://%1$s:8765/mcp</string>
+    <string name="mcp_connect_usb" formatted="false">USB：adb forward tcp:8765 tcp:8765 后访问 http://127.0.0.1:8765/mcp</string>
+    <string name="mcp_port_in_use">端口 %1$d 已被占用</string>
+    <string name="mcp_start_failed">启动失败：%1$s</string>
+</resources>

@@ -1,0 +1,358 @@
+// Picks the pet (Deepy 小鲸鱼, 鲸娘, the ones you brought, 不显示) with live
+// previews, for 宠物设置. 宠物设置 adds 导入 (a pack zip, pet_library.dart);
+// a brought pet is removed with a long press. Ported from dsh-go.
+
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../feel/feel.dart';
+import '../../l10n/l10n.dart';
+import '../../pets/pet_library.dart';
+import '../../pets/pet_pack.dart';
+import '../../pets/pet_prefs.dart';
+import '../../pets/pet_state.dart';
+import '../common/app_dialog.dart';
+import '../common/pressable.dart';
+import '../theme/app_icons.dart';
+import '../theme/theme.dart';
+import 'pet_sprite.dart';
+
+/// Names for the picker before a pack has loaded (and for 不显示).
+Map<String, String> get petNames => {
+  'deepy-whale': appL10n.botsPetDeepy,
+  'whale-girl': appL10n.botsPetWhaleGirl,
+  'pink-fish': appL10n.botsPetPinkFish,
+  noPetId: appL10n.botsPetNone,
+};
+
+/// Picks a pack zip: its bytes, or null when cancelled.
+final petPackPickerProvider = Provider<Future<Uint8List?> Function()>(
+  (ref) => () async {
+    final picked = await FilePicker.pickFile();
+    if (picked == null) return null;
+    return picked.readAsBytes();
+  },
+);
+
+/// Three previews in a row, the chosen one ringed in the accent:
+///
+/// ```
+/// ╭────────╮  ╭────────╮  ╭────────╮
+/// │  🐋    │  │  👧    │  │        │   the pet standing on a little capsule
+/// │ ▔▔▔▔▔▔ │  │ ▔▔▔▔▔▔ │  │ ▔▔▔▔▔▔ │
+/// ╰────────╯  ╰────────╯  ╰────────╯
+///  Deepy 小鲸鱼   鲸娘       不显示
+/// ```
+class PetPicker extends ConsumerStatefulWidget {
+  const PetPicker({super.key, this.padding = const EdgeInsets.all(16), this.onPicked, this.importable = false});
+
+  final EdgeInsetsGeometry padding;
+
+  /// After a choice.
+  final ValueChanged<String>? onPicked;
+
+  /// Offers 导入 after the pets (宠物设置).
+  final bool importable;
+
+  static const gap = 12.0;
+  static const ring = 2.0;
+
+  /// The capsule the preview pet stands on: its top at this share of the side.
+  static const perchAt = 0.74;
+
+  /// The preview pet's body height, as a share of the side.
+  static const bodyShare = 0.34;
+
+  /// Previews in a row.
+  static const perRow = 3;
+
+  @override
+  ConsumerState<PetPicker> createState() => _PetPickerState();
+}
+
+class _PetPickerState extends ConsumerState<PetPicker> {
+  bool _importing = false;
+
+  void _pick(String id) {
+    unawaited(ref.read(petPrefsProvider.notifier).setPack(id));
+    widget.onPicked?.call(id);
+  }
+
+  Future<void> _import() async {
+    if (_importing) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final l10n = context.l10n;
+    Uint8List? bytes;
+    setState(() => _importing = true);
+    try {
+      bytes = await ref.read(petPackPickerProvider)();
+      if (bytes == null || !mounted) return;
+      final (:pack, :replaced) = await ref.read(userPetsProvider.notifier).import(bytes);
+      if (!mounted) return;
+      _pick(pack.id);
+      messenger?.showSnackBar(
+        SnackBar(content: Text(replaced ? l10n.botsPetImportReplaced(pack.name) : l10n.botsPetImportDone(pack.name))),
+      );
+    } on PetImportException catch (error) {
+      messenger?.showSnackBar(SnackBar(content: Text(petImportProblemText(l10n, error))));
+    } on Object {
+      messenger?.showSnackBar(SnackBar(content: Text(l10n.botsPetImportStorage)));
+    } finally {
+      if (mounted) setState(() => _importing = false);
+    }
+  }
+
+  Future<void> _remove(PetPack pack) async {
+    final l10n = context.l10n;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final ok = await _confirmDelete(
+      context,
+      title: l10n.botsPetRemoveTitle(pack.name),
+      body: l10n.botsPetRemoveBody,
+    );
+    if (!ok || !mounted) return;
+    Feel.thud();
+    try {
+      await ref.read(userPetsProvider.notifier).remove(pack.id);
+    } on Object {
+      messenger?.showSnackBar(SnackBar(content: Text(l10n.botsPetRemoveFailed(pack.name))));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = ref.watch(petPrefsProvider.select((p) => p.packId));
+    final brought = ref.watch(userPetsProvider).value ?? const <PetPack>[];
+    final tiles = <Widget>[
+      for (final id in builtInPets) _Option(id: id, selected: id == selected, onTap: () => _pick(id)),
+      for (final pack in brought)
+        _Option(
+          id: pack.id,
+          selected: pack.id == selected,
+          onTap: () => _pick(pack.id),
+          onLongPress: () => unawaited(_remove(pack)),
+        ),
+      _Option(id: noPetId, selected: selected == noPetId, onTap: () => _pick(noPetId)),
+      if (widget.importable) _ImportOption(busy: _importing, onTap: () => unawaited(_import())),
+    ];
+    const perRow = PetPicker.perRow;
+    return Padding(
+      padding: widget.padding,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var start = 0; start < tiles.length; start += perRow) ...[
+            if (start > 0) const SizedBox(height: 16),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = start; i < start + perRow; i++) ...[
+                  if (i > start) const SizedBox(width: PetPicker.gap),
+                  Expanded(child: i < tiles.length ? tiles[i] : const SizedBox.shrink()),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 导入: a pack zip of your own.
+class _ImportOption extends StatelessWidget {
+  const _ImportOption({required this.busy, required this.onTap});
+
+  final bool busy;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final label = context.l10n.botsPetImport;
+    return Pressable(
+      onTap: busy ? null : onTap,
+      semanticLabel: label,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          AspectRatio(
+            aspectRatio: 1,
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: RoundedSuperellipseBorder(
+                  borderRadius: AppShape.radiusMd,
+                  side: BorderSide(
+                    color: scheme.outlineVariant.withValues(alpha: dark ? 0.5 : 0.7),
+                    strokeAlign: BorderSide.strokeAlignInside,
+                  ),
+                ),
+              ),
+              child: Center(
+                child: busy
+                    ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(AppIcons.add, size: 22, color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium!.copyWith(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w500),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Option extends ConsumerWidget {
+  const _Option({required this.id, required this.selected, required this.onTap, this.onLongPress});
+
+  final String id;
+  final bool selected;
+  final VoidCallback onTap;
+
+  /// A brought pet: removes it.
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final duration = AppMotion.of(context, AppMotion.quick);
+    final pack = id == noPetId ? null : ref.watch(petPackProvider(id)).value;
+    final name = AppLocale.isEnglish ? petNames[id] ?? pack?.name ?? id : pack?.name ?? petNames[id] ?? id;
+    return Semantics(
+      selected: selected,
+      inMutuallyExclusiveGroup: true,
+      child: Pressable(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        semanticLabel: name,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: AnimatedContainer(
+                key: ValueKey('pet-option-$id'),
+                duration: duration,
+                curve: AppMotion.std,
+                decoration: ShapeDecoration(
+                  color: dark ? Colors.white.withValues(alpha: 0.05) : scheme.onSurface.withValues(alpha: 0.04),
+                  shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusMd),
+                ),
+                foregroundDecoration: ShapeDecoration(
+                  shape: RoundedSuperellipseBorder(
+                    borderRadius: AppShape.radiusMd,
+                    side: BorderSide(
+                      color: selected ? scheme.primary : scheme.outlineVariant.withValues(alpha: dark ? 0.5 : 0.7),
+                      width: selected ? PetPicker.ring : 1,
+                      strokeAlign: BorderSide.strokeAlignInside,
+                    ),
+                  ),
+                ),
+                child: LayoutBuilder(
+                  builder: (context, constraints) => PetPreview(pack: pack, side: constraints.maxWidth),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            AnimatedDefaultTextStyle(
+              duration: duration,
+              style: theme.textTheme.labelMedium!.copyWith(
+                color: selected ? scheme.primary : scheme.onSurfaceVariant,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+              child: Text(name, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A pet idling on a little capsule, in a [side]-square; just the capsule
+/// for none.
+class PetPreview extends StatelessWidget {
+  const PetPreview({super.key, required this.pack, required this.side});
+
+  final PetPack? pack;
+  final double side;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final pack = this.pack;
+    final perchTop = side * PetPicker.perchAt;
+    final perchWidth = side * 0.62;
+    final perch = Positioned(
+      left: (side - perchWidth) / 2,
+      top: perchTop,
+      width: perchWidth,
+      height: math.max(6, side * 0.07),
+      child: DecoratedBox(
+        decoration: ShapeDecoration(color: scheme.onSurface.withValues(alpha: 0.10), shape: const StadiumBorder()),
+      ),
+    );
+    if (pack == null) return Stack(children: [perch]);
+    // As big as in 宠物设置 at 标准 (whole device pixels per art pixel),
+    // a step smaller if the body would not fit over the capsule.
+    var k = petDevicePixels(pack, PetSize.medium, dpr);
+    final room = perchTop - 4;
+    while (k > 1 && (pack.baseline - pack.contentBox.top) * k / dpr > room) {
+      k--;
+    }
+    final s = pack.pixelArt ? k / dpr : side * PetPicker.bodyShare / pack.contentBox.height;
+    final left = side / 2 - ((pack.contentBox.left + pack.contentBox.right) / 2) * s;
+    final top = perchTop - pack.baseline * s;
+    return Stack(
+      clipBehavior: Clip.hardEdge,
+      children: [
+        perch,
+        Positioned(
+          left: (left * dpr).roundToDouble() / dpr,
+          top: (top * dpr).roundToDouble() / dpr,
+          child: PetSprite(pack: pack, anim: pack.animFor(PetStateName.idle), scale: s),
+        ),
+      ],
+    );
+  }
+}
+
+/// 删除确认对话框（同一套 AppDialog 样式，源自 dsh-go 的 confirmDelete）。
+Future<bool> _confirmDelete(BuildContext context, {required String title, required String body}) async {
+  final ok = await showAppDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text(title),
+      content: Text(body),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(context.l10n.commonCancel)),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: DshColors.of(dialog).danger,
+            foregroundColor: DshColors.of(dialog).onDanger,
+          ),
+          onPressed: () => Navigator.pop(dialog, true),
+          child: Text(context.l10n.commonDelete),
+        ),
+      ],
+    ),
+  );
+  return ok ?? false;
+}

@@ -1,0 +1,12 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+  errors:
+    # dsh-go 的设计系统按 flutter/material.dart 编写；当前 SDK 提示改用 material_ui。
+    deprecated_member_use: ignore
+
+formatter:
+  page_width: 120

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="page_bg">#151A22</color>
+    <color name="surface">#202733</color>
+    <color name="ink">#EDF2FA</color>
+    <color name="ink_muted">#B3BED0</color>
+    <color name="ink_faint">#8A96A8</color>
+    <color name="primary">#98C5FF</color>
+    <color name="on_primary">#0E1B2E</color>
+    <color name="primary_container">#293F5B</color>
+    <color name="divider">#354052</color>
+    <color name="perch">#333D4C</color>
+    <color name="track">#2A3342</color>
+    <color name="thumb_off">#C7D3E2</color>
+    <color name="danger">#FF9DA4</color>
+    <color name="danger_container">#4A2B30</color>
+</resources>
