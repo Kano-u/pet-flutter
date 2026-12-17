@@ -2,27 +2,25 @@ package com.deepy.pet_flutter.overlay
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
-import com.deepy.pet_flutter.ui.Ui
 
-/** The "drop here to hide until tomorrow" target shown at the bottom while dragging. */
+/**
+ * 拖拽时的「×」隐藏目标，取自 dsh-go 的 DismissTargetView（OverlayViews.kt）：
+ * 雾蓝圆盘 + 发丝描边 + 墨色叉；悬到上面时放大 1.2 倍（缩放由引擎驱动）。
+ */
 class PetDismissTargetView(context: Context) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val palette = Ui.palette(context)
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1.5f * density
+    private val palette = OverlayPalette.of(context)
+    private val disc = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette.fill; style = Paint.Style.FILL }
+    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.stroke; style = Paint.Style.STROKE; strokeWidth = context.dp(1f).coerceAtLeast(1).toFloat()
     }
-    private val crossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeWidth = 2.6f * density
+    private val cross = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.ink; style = Paint.Style.STROKE; strokeWidth = context.dp(2f).toFloat(); strokeCap = Paint.Cap.ROUND
     }
 
-    var armed: Boolean = false
+    /** Whether the pet is over the target; drives the armed look (engine scales it). */
+    var armed = false
         set(value) {
             if (field == value) return
             field = value
@@ -31,25 +29,21 @@ class PetDismissTargetView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val cx = width / 2f
-        val cy = height / 2f
-        val r = 22f * density
+        val c = width / 2f
+        val r = c / 1.2f - ring.strokeWidth
         if (armed) {
-            bgPaint.color = palette.danger
-            ringPaint.color = withAlpha(palette.bg, 0.55f)
-            crossPaint.color = palette.bg
+            disc.color = palette.accent
+            ring.color = palette.accent
+            cross.color = palette.onAccent
         } else {
-            bgPaint.color = withAlpha(palette.ink, 0.86f)
-            ringPaint.color = withAlpha(palette.surface, 0.70f)
-            crossPaint.color = palette.surface
+            disc.color = palette.fill
+            ring.color = palette.stroke
+            cross.color = palette.ink
         }
-        canvas.drawCircle(cx, cy, r, bgPaint)
-        canvas.drawCircle(cx, cy, r, ringPaint)
-        val d = if (armed) 9f * density else 7.5f * density
-        canvas.drawLine(cx - d, cy - d, cx + d, cy + d, crossPaint)
-        canvas.drawLine(cx + d, cy - d, cx - d, cy + d, crossPaint)
+        canvas.drawCircle(c, c, r, disc)
+        canvas.drawCircle(c, c, r, ring)
+        val a = r * 0.36f
+        canvas.drawLine(c - a, c - a, c + a, c + a, cross)
+        canvas.drawLine(c - a, c + a, c + a, c - a, cross)
     }
-
-    private fun withAlpha(color: Int, alpha: Float): Int =
-        Color.argb((Color.alpha(color) * alpha).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 }

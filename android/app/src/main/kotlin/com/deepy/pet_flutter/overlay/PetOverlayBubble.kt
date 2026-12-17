@@ -1,154 +1,99 @@
 package com.deepy.pet_flutter.overlay
 
+import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
 import android.graphics.Typeface
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import android.util.TypedValue
-import android.view.View
+import android.text.TextUtils
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.deepy.pet_flutter.pet.Tail
-import com.deepy.pet_flutter.ui.Ui
-import kotlin.math.ceil
 
 /**
- * A plain speech bubble: rounded card in the shared surface colour, a small tail pointing at the
- * pet's body, 14sp text wrapping to a few lines if needed. Drawn transparently over the overlay.
+ * 气泡：dsh-go 的 BubbleView（OverlayViews.kt）去掉对话/问一句后的版本。
+ * 雾蓝渐变卡片 + 高光 + 发丝边 + 柔和投影，尾巴与卡片并成一条轮廓，按尾巴方向朝宠物弹出。
+ * 文字 14.5sp 常规字重，最多 [MAX_LINES] 行，超出省略。
  */
-class PetOverlayBubble(context: Context) : View(context) {
-    private val density = resources.displayMetrics.density
-    private val palette = Ui.palette(context)
-    private val padH = 12f * density
-    private val padV = 8f * density
-    private val radius = 15f * density
-    private val tailW = 14f * density
-    private val tailH = TAIL_HEIGHT_DP * density
-
-    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
-        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-    }
-    private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1f * density
-    }
-    private val tailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val tailStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 1f * density
+@SuppressLint("ViewConstructor")
+class PetOverlayBubble(context: Context) : LinearLayout(context) {
+    private val palette = OverlayPalette.of(context)
+    private val bg = BubbleBackground(
+        palette,
+        radius = context.dp(16f).toFloat(),
+        tailW = context.dp(14f).toFloat(),
+        tailH = context.dp(7f).toFloat(),
+        strokeW = context.dp(1f).coerceAtLeast(1).toFloat(),
+        shade = context.dp(SHADE_DP).toFloat(),
+    )
+    private val padH = context.dp(14f)
+    private val padV = context.dp(9f)
+    private val text = TextView(context).apply {
+        textSize = 14.5f
+        setTextColor(palette.ink)
+        typeface = Typeface.DEFAULT
+        setLineSpacing(0f, 1.2f)
+        maxLines = MAX_LINES
+        ellipsize = TextUtils.TruncateAt.END
     }
 
-    private var layout: StaticLayout? = null
-    private var cardW = 0
-    private var cardH = 0
-    private var tail = Tail.DOWN
-    private var tailAt = 0
+    /** One line fits in 240 dp. */
+    val maxBubbleWidth: Int get() = context.dp(240f)
+
+    /** How far the tail reaches out of the card. */
+    val tailPx: Int get() = bg.tailH.toInt()
+
+    /** The room round the card for its shadow, on every side: the window is this much larger. */
+    val shadePx: Int get() = bg.shade.toInt()
 
     init {
+        orientation = VERTICAL
+        background = bg
+        addView(text, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         isClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        setTail(0, Tail.DOWN)
     }
 
-    /** Measures the card for [text]; returns its width and height in px (without the tail). */
-    fun measureContent(text: String, maxCardWidth: Int): Pair<Int, Int> {
-        val maxText = (maxCardWidth - 2f * padH).coerceAtLeast(24f * density)
-        val natural = ceil(textPaint.measureText(text)).toInt().coerceAtLeast(1)
-        val textW = minOf(maxText.toInt(), natural)
-        layout = StaticLayout.Builder
-            .obtain(text, 0, text.length, textPaint, textW)
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setIncludePad(false)
-            .setLineSpacing(0f, 1.12f)
-            .build()
-        cardW = (layout!!.width + 2f * padH).toInt()
-        cardH = (layout!!.height + 2f * padV).toInt()
-        return cardW to cardH
+    fun bind(value: String) {
+        text.text = value
+        contentDescription = value
     }
 
-    fun bind(tail: Tail, tailAt: Int, cardW: Int, cardH: Int) {
-        this.tail = tail
-        this.tailAt = tailAt
-        this.cardW = cardW
-        this.cardH = cardH
+    /**
+     * Points the tail [tail]wards, [at] px along that edge of the card; the card grows by [tailPx]
+     * on that side, the window by [shadePx] more on every side.
+     */
+    fun setTail(at: Int, tail: Tail) {
+        bg.tailAt = at.toFloat()
+        bg.tail = tail
+        val t = tailPx
+        val s = shadePx
+        setPadding(
+            s + padH + (if (tail == Tail.LEFT) t else 0), s + padV + (if (tail == Tail.UP) t else 0),
+            s + padH + (if (tail == Tail.RIGHT) t else 0), s + padV + (if (tail == Tail.DOWN) t else 0),
+        )
         invalidate()
     }
 
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val l = layout ?: return
-        val fill = palette.surface
-        val stroke = palette.hairline
-        cardPaint.color = fill
-        tailPaint.color = fill
-        strokePaint.color = stroke
-        tailStroke.color = stroke
-        textPaint.color = palette.ink
-
-        val (cx, cy) = when (tail) {
-            Tail.DOWN -> 0f to 0f
-            Tail.UP -> 0f to tailH
-            Tail.RIGHT -> 0f to 0f
-            Tail.LEFT -> tailH to 0f
-        }
-        val card = RectF(cx, cy, cx + cardW, cy + cardH)
-        canvas.drawRoundRect(card, radius, radius, cardPaint)
-        canvas.drawRoundRect(card, radius, radius, strokePaint)
-
-        val path = Path()
-        when (tail) {
-            Tail.DOWN -> {
-                val x = cx + tailAt.coerceIn(tailW.toInt(), (cardW - tailW).toInt())
-                path.moveTo(x - tailW / 2f, cy + cardH - 1f)
-                path.lineTo(x + tailW / 2f, cy + cardH - 1f)
-                path.lineTo(x, cy + cardH + tailH)
-            }
-            Tail.UP -> {
-                val x = cx + tailAt.coerceIn(tailW.toInt(), (cardW - tailW).toInt())
-                path.moveTo(x - tailW / 2f, cy + 1f)
-                path.lineTo(x + tailW / 2f, cy + 1f)
-                path.lineTo(x, cy - tailH)
-            }
-            Tail.RIGHT -> {
-                val y = cy + tailAt.coerceIn(tailW.toInt(), (cardH - tailW).toInt())
-                path.moveTo(cx + cardW - 1f, y - tailW / 2f)
-                path.lineTo(cx + cardW - 1f, y + tailW / 2f)
-                path.lineTo(cx + cardW + tailH, y)
-            }
-            Tail.LEFT -> {
-                val y = cy + tailAt.coerceIn(tailW.toInt(), (cardH - tailW).toInt())
-                path.moveTo(cx + 1f, y - tailW / 2f)
-                path.lineTo(cx + 1f, y + tailW / 2f)
-                path.lineTo(cx - tailH, y)
-            }
-        }
-        path.close()
-        canvas.drawPath(path, tailPaint)
-        canvas.drawPath(path, tailStroke)
-
-        canvas.save()
-        canvas.translate(cx + padH, cy + padV)
-        l.draw(canvas)
-        canvas.restore()
-
-        // A little erase along the card edge under the tail base merges card and tail.
-        if (tail == Tail.RIGHT || tail == Tail.LEFT) {
-            val x = if (tail == Tail.RIGHT) cx + cardW - 1f else cx + 1f
-            val y = cy + tailAt.coerceIn(tailW.toInt(), (cardH - tailW).toInt())
-            canvas.drawLine(x, y - tailW / 2f + 1f, x, y + tailW / 2f - 1f, tailPaint)
-        } else {
-            val y = if (tail == Tail.DOWN) cy + cardH - 1f else cy + 1f
-            val x = cx + tailAt.coerceIn(tailW.toInt(), (cardW - tailW).toInt())
-            canvas.drawLine(x - tailW / 2f + 1f, y, x + tailW / 2f - 1f, y, tailPaint)
+    /** The card's size, the tail and the shadow left out, within [maxBubbleWidth] whichever side the tail is on. */
+    fun measureCard(): Pair<Int, Int> {
+        val tail = bg.tail ?: Tail.DOWN
+        val side = tail == Tail.LEFT || tail == Tail.RIGHT
+        val s = 2 * shadePx
+        measure(
+            MeasureSpec.makeMeasureSpec(maxBubbleWidth + s + if (side) tailPx else 0, MeasureSpec.AT_MOST),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        return when (tail) {
+            Tail.DOWN, Tail.UP -> measuredWidth - s to measuredHeight - s - tailPx
+            Tail.LEFT, Tail.RIGHT -> measuredWidth - s - tailPx to measuredHeight - s
         }
     }
 
     companion object {
-        const val TAIL_HEIGHT_DP = 8
+        /** The bubble's shadow falls this far round it. */
+        const val SHADE_DP = 8f
+
+        private const val MAX_LINES = 6
     }
 }

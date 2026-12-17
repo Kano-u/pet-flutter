@@ -21,8 +21,8 @@ android/app/src/main/kotlin/com/deepy/pet_flutter/
 ├─ PetPlugin.kt                       Dart ↔ 原生桥（channel `deepy/pet`）
 ├─ MainActivity.kt                    生命周期钩子 + 注册插件
 ├─ DynamicColorPlugin.kt              Android 12+ 壁纸取色（channel `deepy/dynamic_color`）
-├─ ui/UiKit.kt                        悬浮窗引擎用的 Palette / 圆角助手
-├─ pet/ overlay/ mcp/ data/           自 D:\2\pet 原样搬来的引擎（仅改包名）
+├─ overlay/                           悬浮窗界面（扇形长按菜单 / 气泡 / 隐藏目标移植自 dsh-go）
+├─ pet/ mcp/ data/                    自 D:\2\pet 原样搬来的引擎（仅改包名）
 └─ assets/pets/                       3 个内置宠物包（deepy-whale / whale-girl / pink-fish）
 ```
 

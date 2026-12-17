@@ -36,6 +36,7 @@ import com.deepy.pet_flutter.pet.PetPush
 import com.deepy.pet_flutter.pet.PetRuntime
 import com.deepy.pet_flutter.pet.PetSprites
 import com.deepy.pet_flutter.pet.PetView
+import com.deepy.pet_flutter.pet.PetWheelGeometry
 import com.deepy.pet_flutter.pet.SafeArea
 import com.deepy.pet_flutter.pet.Side
 import com.deepy.pet_flutter.pet.Tail
@@ -139,10 +140,12 @@ class PetOverlayEngine(private val context: Context) {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var bubbleAttached = false
     private var bubbleText: String? = null
+    private var bubbleTail: Tail = Tail.DOWN
     private var bubbleAnim: ValueAnimator? = null
 
     private var menuView: PetMenuView? = null
     private var menuParams: WindowManager.LayoutParams? = null
+    private var closingMenu: PetMenuView? = null
     private var menuWait: Runnable? = null
     private var dragHintShown = false
 
@@ -155,12 +158,13 @@ class PetOverlayEngine(private val context: Context) {
         override fun onDragCancel() = cancelDrag()
         override fun onPoke(leftHalf: Boolean, x: Float, y: Float) = poke(leftHalf)
         override fun onTap(leftHalf: Boolean) = tickle()
-        override fun onLongPress(rawX: Float?, rawY: Float?) = openMenu()
+        override fun onLongPress(rawX: Float?, rawY: Float?) = openMenu(rawX, rawY)
         override fun onMenuMove(rawX: Float, rawY: Float) {
-            menuView?.selectAt(rawX.toInt(), rawY.toInt())
+            menuView?.movePointer(rawX, rawY)
         }
         override fun onMenuEnd(rawX: Float, rawY: Float, cancelled: Boolean) {
-            menuView?.endPointer(rawX.toInt(), rawY.toInt(), cancelled)
+            menuView?.endPointer(rawX, rawY, cancelled)
+            if (menuView != null) scheduleMenuTimeout()
         }
         override fun onShownChanged(shown: Boolean) {}
         override fun onBlendEnd() {
@@ -1116,6 +1120,8 @@ class PetOverlayEngine(private val context: Context) {
             existing.alpha = 1f
             existing.scaleX = 1f
             existing.scaleY = 1f
+            existing.translationX = 0f
+            existing.translationY = 0f
             if (changed) positionBubble(text)
         }
     }
@@ -1126,29 +1132,29 @@ class PetOverlayEngine(private val context: Context) {
         val l = loaded ?: return false
         val pet = petView ?: return false
         val area = safeArea()
-        val tailH = (PetOverlayBubble.TAIL_HEIGHT_DP * density).roundToInt()
         val margin = marginPx()
-        val gap = (6f * density).toInt()
-        val maxCard = (BUBBLE_DP * density).toInt()
-            .coerceAtMost((area.screenW - 2 * margin - tailH).coerceAtLeast((120f * density).toInt()))
-        val (bw, bh) = v.measureContent(text, maxCard)
-        val body = l.frames.rest.at(rest)
+        val gap = (4f * density).toInt()
+        v.bind(text)
+        val (bw, bh) = v.measureCard()
+        val body = l.frames.body.at(rest)
         val art = l.frames.art(pet.shown).at(rest)
         val place = EdgeSnap.bubble(
-            body, art, dock.side, bw, bh, tailH, area, gap, margin, (16f * density).toInt(),
+            body, art, dock.side, bw, bh, v.tailPx, area, gap, margin, (20f * density).toInt(),
         )
-        v.bind(place.tail, place.tailAt, bw, bh)
+        v.setTail(place.tailAt, place.tail)
+        bubbleTail = place.tail
+        val s = v.shadePx
         // Scale-and-fade originates where the tail meets the pet's side of the bubble.
         when (place.tail) {
-            Tail.DOWN -> { v.pivotX = place.tailAt.toFloat(); v.pivotY = place.h.toFloat() }
-            Tail.UP -> { v.pivotX = place.tailAt.toFloat(); v.pivotY = 0f }
-            Tail.RIGHT -> { v.pivotX = place.w.toFloat(); v.pivotY = place.tailAt.toFloat() }
-            Tail.LEFT -> { v.pivotX = 0f; v.pivotY = place.tailAt.toFloat() }
+            Tail.DOWN -> { v.pivotX = (s + place.tailAt).toFloat(); v.pivotY = (s + place.h).toFloat() }
+            Tail.UP -> { v.pivotX = (s + place.tailAt).toFloat(); v.pivotY = s.toFloat() }
+            Tail.RIGHT -> { v.pivotX = (s + place.w).toFloat(); v.pivotY = (s + place.tailAt).toFloat() }
+            Tail.LEFT -> { v.pivotX = s.toFloat(); v.pivotY = (s + place.tailAt).toFloat() }
         }
-        p.x = place.pos.x
-        p.y = place.pos.y
-        p.width = place.w
-        p.height = place.h
+        p.x = place.pos.x - s
+        p.y = place.pos.y - s
+        p.width = place.w + 2 * s
+        p.height = place.h + 2 * s
         if (!bubbleAttached) {
             bubbleAttached = runCatching { wm.addView(v, p) }.isSuccess
             return bubbleAttached
@@ -1159,19 +1165,27 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun animateBubbleIn(v: PetOverlayBubble) {
         cancelBubbleAnim()
+        val d = 4f * density
+        // Comes out of the tail's side, towards where it rests, growing a little from the tail's tip.
+        val fromX = if (bubbleTail == Tail.RIGHT) d else if (bubbleTail == Tail.LEFT) -d else 0f
+        val fromY = if (bubbleTail == Tail.DOWN) d else if (bubbleTail == Tail.UP) -d else 0f
         v.alpha = 0f
-        v.scaleX = Motion.BUBBLE_START_SCALE
-        v.scaleY = Motion.BUBBLE_START_SCALE
+        v.scaleX = 0.94f
+        v.scaleY = 0.94f
+        v.translationX = fromX
+        v.translationY = fromY
         val a = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = Motion.BUBBLE_IN_MS
+            duration = 220L
             interpolator = easing
             addUpdateListener { anim ->
                 if (bubbleAnim !== anim || bubbleView !== v) return@addUpdateListener
                 val f = anim.animatedValue as Float
                 v.alpha = f
-                val s = Motion.BUBBLE_START_SCALE + (1f - Motion.BUBBLE_START_SCALE) * f
+                val s = 0.94f + 0.06f * f
                 v.scaleX = s
                 v.scaleY = s
+                v.translationX = fromX * (1f - f)
+                v.translationY = fromY * (1f - f)
             }
             addListener(object : Animator.AnimatorListener {
                 override fun onAnimationStart(animation: Animator) {}
@@ -1240,35 +1254,54 @@ class PetOverlayEngine(private val context: Context) {
 
     // ---- menu ------------------------------------------------------------------------------------
 
-    private fun openMenu() {
+    private fun menuItems(): List<PetMenuItem> = listOf(
+        PetMenuItem.SWITCH_PET,
+        PetMenuItem.HIDE_HOUR,
+        PetMenuItem.SETTINGS,
+    )
+
+    private fun menuLabel(item: PetMenuItem): String = context.getString(
+        when (item) {
+            PetMenuItem.SWITCH_PET -> R.string.menu_change_pet
+            PetMenuItem.HIDE_HOUR -> R.string.menu_hide_hour
+            PetMenuItem.SETTINGS -> R.string.menu_settings
+        },
+    )
+
+    private fun wheelLabel(item: PetMenuItem): String = context.getString(
+        when (item) {
+            PetMenuItem.SWITCH_PET -> R.string.menu_change_pet_short
+            PetMenuItem.HIDE_HOUR -> R.string.menu_hide_hour_short
+            PetMenuItem.SETTINGS -> R.string.menu_settings_short
+        },
+    )
+
+    private fun openMenu(rawX: Float? = null, rawY: Float? = null) {
         val now = SystemClock.uptimeMillis()
         machine.onTouch(now)
         lastActivityAt = now
+        // The fan blooms around where she is: out from the edge first.
         untuck(snap = true)
         runtime?.dismissBubble()
         removeBubbleView()
+        if (!started) return
+        val existing = menuView
+        if (existing != null) {
+            // Reuse the live menu while the finger is still on the pet.
+            if (rawX != null && rawY != null) existing.beginPointer(rawX, rawY)
+            scheduleMenuTimeout()
+            return
+        }
         dismissMenu(false, animated = false)
-        val rows = listOf(
-            PetMenuView.MenuRow(context.getString(R.string.menu_change_pet), "switch", R.drawable.ic_menu_switch),
-            PetMenuView.MenuRow(context.getString(R.string.menu_hide_hour), "hide", R.drawable.ic_menu_hide),
-            PetMenuView.MenuRow(context.getString(R.string.menu_settings), "settings", R.drawable.ic_menu_settings),
-        )
-        val view = PetMenuView(
-            context,
-            rows,
-            { index ->
-                val key = rows.getOrNull(index)?.key
-                if (key != null) onMenuChoice(key)
-            },
-            onOutside = { if (started) dismissMenu(animated = true) },
-        )
-        view.measure(
-            android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED),
-            android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED),
-        )
+        val rows = menuItems().map { item ->
+            PetMenuView.Row(menuLabel(item), item = item, shortLabel = wheelLabel(item)) {
+                if (started) onMenu(item)
+            }
+        }
+        val view = PetMenuView(context, rows, onOutside = { if (started) dismissMenu(animated = true) }, motion = ::animationsOn)
         val p = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            0,
+            0,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -1277,76 +1310,57 @@ class PetOverlayEngine(private val context: Context) {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.START; setCanPlayMoveAnimation(false) }
-        val above = positionMenu(view, p)
-        val mw = view.measuredWidth.coerceAtLeast((PetMenuView.WIDTH_DP * density).toInt())
-        val mh = view.measuredHeight
-        val body = loaded?.let { it.frames.rest.at(rest) }
-        val petX = (body?.centerX ?: return) - p.x
-        view.pivotX = petX.toFloat().coerceIn(0f, mw.toFloat())
-        view.pivotY = if (above) mh.toFloat() else 0f
-        if (animationsOn()) {
-            view.alpha = 0f
-            view.scaleX = Motion.MENU_START_SCALE
-            view.scaleY = Motion.MENU_START_SCALE
-        } else {
-            view.alpha = 1f
-            view.scaleX = 1f
-            view.scaleY = 1f
-        }
+        if (!placeMenu(view, p)) return
         if (runCatching { wm.addView(view, p) }.isFailure) return
         menuView = view
         menuParams = p
-        if (animationsOn()) {
-            view.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(Motion.MENU_IN_MS)
-                .setInterpolator(easing)
-                .start()
-        }
-        val wait = Runnable { dismissMenu(animated = true) }
-        menuWait = wait
-        main.postDelayed(wait, MENU_MS)
+        if (rawX != null && rawY != null) view.beginPointer(rawX, rawY)
+        scheduleMenuTimeout()
         evaluate()
     }
 
-    /** Places the menu above the pet when possible, else below; returns whether it is above. */
-    private fun positionMenu(view: PetMenuView, p: WindowManager.LayoutParams): Boolean {
+    private fun placeMenu(view: PetMenuView, params: WindowManager.LayoutParams): Boolean {
         val l = loaded ?: return false
         val area = safeArea()
-        val margin = marginPx() + (4f * density).toInt()
-        val gap = (6f * density).toInt()
-        val art = l.frames.art(petView?.shown).at(rest)
-        val body = l.frames.rest.at(rest)
-        val mw = view.measuredWidth.coerceAtLeast((PetMenuView.WIDTH_DP * density).toInt())
-        val mh = view.measuredHeight
-        val maxX = (area.screenW - area.right - margin - mw).coerceAtLeast(area.left + margin)
-        val x = (body.centerX - mw / 2).coerceIn(area.left + margin, maxX)
-        var y = art.top - gap - mh
-        val above = y >= area.top + margin
-        if (!above) y = art.bottom + gap
-        val maxY = (area.screenH - area.bottom - margin - mh).coerceAtLeast(area.top + margin)
-        p.x = x
-        p.y = y.coerceIn(area.top + margin, maxY)
-        return above
+        val body = l.frames.body.at(rest)
+        val g = PetWheelGeometry.fit(
+            view.rowCount.coerceAtLeast(1),
+            dock.side, body.centerX.toFloat(), body.centerY.toFloat(), area, density,
+            context.resources.configuration.fontScale,
+            view.labelWidth(),
+        )
+        view.place(g)
+        params.width = g.bounds.width
+        params.height = g.bounds.height
+        params.x = g.bounds.left
+        params.y = g.bounds.top
+        return true
+    }
+
+    private fun scheduleMenuTimeout() {
+        menuWait?.let { main.removeCallbacks(it) }
+        val r = Runnable { dismissMenu(animated = true) }
+        menuWait = r
+        main.postDelayed(r, MENU_MS)
     }
 
     private fun dismissMenu(recheck: Boolean = true, animated: Boolean = false) {
         menuWait?.let { main.removeCallbacks(it) }
         menuWait = null
+        closingMenu?.let { v ->
+            closingMenu = null
+            runCatching { wm.removeView(v) }
+        }
         val v = menuView
         menuView = null
         menuParams = null
         if (v != null) {
-            v.animate().cancel()
-            if (started && animated && animationsOn()) {
-                v.animate()
-                    .alpha(0f)
-                    .setDuration(Motion.MENU_OUT_MS)
-                    .setInterpolator(easing)
-                    .withEndAction { runCatching { wm.removeView(v) } }
-                    .start()
+            if (recheck && started && animated && animationsOn()) {
+                closingMenu = v
+                v.close {
+                    if (closingMenu === v) closingMenu = null
+                    runCatching { wm.removeView(v) }
+                }
             } else {
                 runCatching { wm.removeView(v) }
             }
@@ -1354,16 +1368,24 @@ class PetOverlayEngine(private val context: Context) {
         if (recheck && started) evaluate()
     }
 
-    private fun onMenuChoice(key: String) {
-        dismissMenu(false, animated = true)
-        when (key) {
-            "switch" -> openSettings("picker")
-            "settings" -> openSettings("top")
-            "hide" -> {
+    private fun onMenu(item: PetMenuItem) {
+        val now = SystemClock.uptimeMillis()
+        machine.onTouch(now)
+        lastActivityAt = now
+        when (item) {
+            PetMenuItem.SWITCH_PET -> {
+                dismissMenu(false, animated = true)
+                openSettings("picker")
+            }
+            PetMenuItem.SETTINGS -> {
+                dismissMenu(false, animated = true)
+                openSettings("top")
+            }
+            PetMenuItem.HIDE_HOUR -> {
+                dismissMenu(false, animated = true)
                 prefs.hideFor(PetPrefs.HIDE_HOUR_MS)
-                val now = SystemClock.uptimeMillis()
                 val remaining = prefs.hiddenUntil - System.currentTimeMillis()
-                machine.snoozedUntil = if (remaining > 0) now + remaining else 0L
+                machine.snoozedUntil = if (remaining > 0) SystemClock.uptimeMillis() + remaining else 0L
                 runtime?.reset()
                 detachVisuals()
                 evaluate()
@@ -1614,7 +1636,7 @@ class PetOverlayEngine(private val context: Context) {
     private fun ensureDismissTarget() {
         if (dismissTarget != null) return
         val area = safeArea()
-        val size = (TARGET_DP * density).toInt()
+        val size = (TARGET_DP * 1.2f * density).roundToInt()
         val gap = (TARGET_GAP_DP * density).toInt()
         val center = EdgeSnap.dismissCenter(area, size, gap)
         targetCenter = center
@@ -1647,7 +1669,7 @@ class PetOverlayEngine(private val context: Context) {
         val view = dismissTarget ?: return
         val p = dismissParams ?: return
         val area = safeArea()
-        val size = (TARGET_DP * density).toInt()
+        val size = (TARGET_DP * 1.2f * density).roundToInt()
         val gap = (TARGET_GAP_DP * density).toInt()
         val center = EdgeSnap.dismissCenter(area, size, gap)
         targetCenter = center

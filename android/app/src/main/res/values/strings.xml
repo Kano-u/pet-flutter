@@ -39,8 +39,11 @@
     <string name="roam_hop_hint">开启后偶尔像鲸鱼一样跳到屏幕各处</string>
 
     <string name="menu_change_pet">换宠物</string>
+    <string name="menu_change_pet_short">换宠物</string>
     <string name="menu_hide_hour">藏起来 1 小时</string>
+    <string name="menu_hide_hour_short">隐藏一会</string>
     <string name="menu_settings">宠物设置</string>
+    <string name="menu_settings_short">宠物设置</string>
     <string name="hide_to_tomorrow_hint">松手后隐藏至明天</string>
 
     <string name="bubble_welcome">你好呀，我来陪你啦～</string>
