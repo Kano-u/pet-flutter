@@ -20,20 +20,9 @@ class MainActivity : FlutterActivity() {
         plugin?.handleScrollExtra(intent)
     }
 
-    override fun onStart() {
-        super.onStart()
-        plugin?.onActivityStarted()
-    }
-
     override fun onResume() {
         super.onResume()
         plugin?.onActivityResumed()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        // A configuration change recreates this page; keep the overlay hidden across it.
-        plugin?.onActivityStopped()
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

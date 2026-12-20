@@ -42,7 +42,6 @@ class PetSnapshot {
     this.fade = true,
     this.autoTuck = false,
     this.roamEnabled = false,
-    this.overlayEnabled = false,
     this.agentEnabled = false,
     this.hiddenUntil,
     this.canHost = false,
@@ -56,7 +55,6 @@ class PetSnapshot {
   final bool fade;
   final bool autoTuck;
   final bool roamEnabled;
-  final bool overlayEnabled;
   final bool agentEnabled;
   final DateTime? hiddenUntil;
   final bool canHost;
@@ -73,7 +71,6 @@ class PetSnapshot {
       fade: raw['fade'] as bool? ?? true,
       autoTuck: raw['autoTuck'] as bool? ?? false,
       roamEnabled: raw['roamEnabled'] as bool? ?? false,
-      overlayEnabled: raw['overlayEnabled'] as bool? ?? false,
       agentEnabled: raw['agentEnabled'] as bool? ?? false,
       hiddenUntil: hidden > 0 ? DateTime.fromMillisecondsSinceEpoch(hidden) : null,
       canHost: raw['canHost'] as bool? ?? false,
@@ -189,11 +186,5 @@ abstract final class PetBridge {
   static Future<bool> deletePack(String id) async =>
       await _call<bool>('packs.delete', {'id': id}) ?? false;
 
-  static Future<bool> canHost() async => await _call<bool>('overlay.canHost') ?? false;
-
   static Future<void> openPermissionSettings() => _call<void>('overlay.openPermissionSettings');
-
-  static Future<void> requestNotificationPermission() => _call<void>('overlay.requestNotificationPermission');
-
-  static Future<void> setAppForeground(bool foreground) => _call<void>('app.setForeground', {'foreground': foreground});
 }

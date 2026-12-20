@@ -107,14 +107,14 @@ class McpProtocolTest {
         assertEquals(0, pingRoot.getJSONObject("result").length())
     }
 
-    @Test fun legacyToolsListDeclaresThreeToolsAndSchemas() {
+    @Test fun legacyToolsListDeclaresFiveToolsAndSchemas() {
         val (reply, root) = call("tools/list")
         assertEquals(200, reply.status)
         val result = root.getJSONObject("result")
         assertFalse(result.has("resultType"))
         val tools = tools(root)
         assertEquals(
-            listOf("pet_get_state", "pet_set_state", "pet_say"),
+            listOf("pet_get_state", "pet_set_state", "pet_say", "pet_show_view", "pet_wait_reply"),
             (0 until tools.length()).map { tools.getJSONObject(it).getString("name") },
         )
 
@@ -141,6 +141,18 @@ class McpProtocolTest {
         assertEquals(200, sayProps.getJSONObject("text").getInt("maxLength"))
         assertEquals(5, sayProps.getJSONObject("ttlSeconds").getInt("default"))
         assertEquals(30, sayProps.getJSONObject("ttlSeconds").getInt("maximum"))
+
+        val viewSchema = toolByName(tools, "pet_show_view").getJSONObject("inputSchema")
+        assertEquals("source", viewSchema.getJSONArray("required").getString(0))
+        val viewProps = viewSchema.getJSONObject("properties")
+        assertEquals(16_384, viewProps.getJSONObject("source").getInt("maxLength"))
+        assertEquals(30, viewProps.getJSONObject("ttlSeconds").getInt("default"))
+        assertEquals(300, viewProps.getJSONObject("ttlSeconds").getInt("maximum"))
+
+        val waitSchema = toolByName(tools, "pet_wait_reply").getJSONObject("inputSchema")
+        val waitProps = waitSchema.getJSONObject("properties")
+        assertEquals(60, waitProps.getJSONObject("timeoutSeconds").getInt("maximum"))
+        assertEquals(0, waitProps.getJSONObject("timeoutSeconds").getInt("minimum"))
     }
 
     @Test fun modernDiscoveryAndMetadataNegotiation() {
@@ -166,7 +178,7 @@ class McpProtocolTest {
         assertEquals(200, listReply.status)
         val listResult = listRoot.getJSONObject("result")
         assertEquals("complete", listResult.getString("resultType"))
-        assertEquals(3, listResult.getJSONArray("tools").length())
+        assertEquals(5, listResult.getJSONArray("tools").length())
 
         val callParams = JSONObject()
             .put("name", "pet_get_state")
@@ -384,6 +396,91 @@ class McpProtocolTest {
         assertTrue(failed.getBoolean("isError"))
         assertTrue(failed.getJSONObject("structuredContent").getString("error").contains("say failed"))
         agent.failSay = false
+    }
+
+    @Test fun showViewValidatesSourceCallsAgentAndReportsDisplayState() {
+        agent.resetCalls()
+        val card = """{"type":"stack","title":"进度","children":[{"type":"metric","label":"完成","value":"80%"}]}"""
+        val result = toolCall("pet_show_view", JSONObject().put("source", "  $card  ").put("ttlSeconds", 45))
+        assertFalse(result.getBoolean("isError"))
+        var view = result.getJSONObject("structuredContent")
+        assertTrue(view.getBoolean("displayed"))
+        assertEquals("view-1", view.getString("cardId"))
+        assertEquals(30_000L, view.getLong("expiresInMs"))
+        assertEquals(card to 45, agent.showViewCalls.last())
+
+        val defaulted = toolCall("pet_show_view", JSONObject().put("source", card))
+        assertTrue(defaulted.getJSONObject("structuredContent").getBoolean("displayed"))
+        assertEquals(card to 30, agent.showViewCalls.last())
+
+        val invalid = listOf(
+            JSONObject(),
+            JSONObject().put("source", "   "),
+            JSONObject().put("source", 5),
+            JSONObject().put("source", "a".repeat(McpProtocol.MAX_VIEW_BYTES + 1)),
+            JSONObject().put("source", "a").put("ttlSeconds", 0),
+            JSONObject().put("source", "a").put("ttlSeconds", 301),
+        )
+        for (args in invalid) {
+            val bad = toolCall("pet_show_view", args)
+            assertTrue("args=$args", bad.getBoolean("isError"))
+            assertTrue(bad.getJSONObject("structuredContent").has("error"))
+        }
+
+        agent.showViewResult = AgentSayResult(false, "quiet", null, null)
+        val quiet = toolCall("pet_show_view", JSONObject().put("source", card)).getJSONObject("structuredContent")
+        assertFalse(quiet.getBoolean("displayed"))
+        assertEquals("quiet", quiet.getString("reason"))
+        assertFalse(quiet.has("cardId"))
+
+        agent.failShowView = true
+        val failed = toolCall("pet_show_view", JSONObject().put("source", card))
+        assertTrue(failed.getBoolean("isError"))
+        assertTrue(failed.getJSONObject("structuredContent").getString("error").contains("show view failed"))
+        agent.failShowView = false
+    }
+
+    @Test fun waitReplyValidatesArgumentsAndReturnsAgentAnswer() {
+        agent.resetCalls()
+        agent.waitResult = com.deepy.pet_flutter.overlay.AgentWaitResult(
+            replied = true,
+            cardId = "view-1",
+            text = "[dsh-ui reply]\n选择：A",
+            reason = null,
+        )
+        val result = toolCall("pet_wait_reply", JSONObject().put("cardId", "view-1").put("timeoutSeconds", 15))
+        assertFalse(result.getBoolean("isError"))
+        val wait = result.getJSONObject("structuredContent")
+        assertTrue(wait.getBoolean("replied"))
+        assertEquals("view-1", wait.getString("cardId"))
+        assertEquals("[dsh-ui reply]\n选择：A", wait.getString("text"))
+        assertEquals("view-1" to 15, agent.waitCalls.last())
+
+        val defaulted = toolCall("pet_wait_reply", JSONObject())
+        assertTrue(defaulted.getJSONObject("structuredContent").getBoolean("replied"))
+        assertEquals(null to 30, agent.waitCalls.last())
+
+        agent.waitResult = com.deepy.pet_flutter.overlay.AgentWaitResult(
+            replied = false,
+            cardId = "view-1",
+            text = null,
+            reason = "timeout",
+        )
+        val timeout = toolCall("pet_wait_reply", JSONObject().put("cardId", "view-1")).getJSONObject("structuredContent")
+        assertFalse(timeout.getBoolean("replied"))
+        assertEquals("timeout", timeout.getString("reason"))
+        assertFalse(timeout.has("text"))
+
+        val invalid = listOf(
+            JSONObject().put("cardId", 5),
+            JSONObject().put("timeoutSeconds", -1),
+            JSONObject().put("timeoutSeconds", 61),
+            JSONObject().put("timeoutSeconds", 1.5),
+        )
+        for (args in invalid) {
+            val bad = toolCall("pet_wait_reply", args)
+            assertTrue("args=$args", bad.getBoolean("isError"))
+        }
     }
 
     @Test fun jsonRpcRequestErrorsAndUnknownMethods() {

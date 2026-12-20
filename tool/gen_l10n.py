@@ -46,6 +46,8 @@ extension L10nContext on BuildContext {
 
 class L10n {
   const L10n();
+
+  String get localeName => 'zh';
 """
 
 FOOTER = """
@@ -72,13 +74,34 @@ def main() -> int:
     if missing:
         print("MISSING from arb:", ", ".join(missing), file=sys.stderr)
 
+    def _unwrap_plural(value: str) -> str:
+        """Take the `other{...}` branch of a simple ICU plural (zh has only other)."""
+        pat = re.compile(r"\{(\w+),\s*plural,\s*((?:(?!\{[a-zA-Z_]+,).)*)\}", re.S)
+
+        def repl(m):
+            inner = m.group(2)
+            om = re.search(r"other\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", inner, re.S)
+            return "{" + om.group(1) + "}" if om else ""
+
+        previous = None
+        while previous != value:
+            previous = value
+            value = pat.sub(repl, value)
+        return value
+
+    types = {"String", "int", "double", "num", "DateTime", "Object"}
+
     members = []
     for token in sorted(tokens):
         value = arb.get(token)
         if value is None:
             continue
-        # Placeholders become positional params, in order of first appearance.
-        names = []
+        value = _unwrap_plural(value)
+        meta = arb.get("@" + token)
+        placeholders = meta.get("placeholders") if isinstance(meta, dict) else None
+        # 占位符参数顺序与类型以 ARB 的 `@key.placeholders` 为准（gen-l10n 同款）；
+        # 拆 plural 后正文里可能不再出现控制变量（如 `{count, plural, other{天}}`）。
+        names = list(placeholders.keys()) if isinstance(placeholders, dict) else []
         for m in PLACEHOLDER_RE.finditer(value):
             if m.group(1) not in names:
                 names.append(m.group(1))
@@ -86,11 +109,29 @@ def main() -> int:
             literal = value.replace("\\", "\\\\").replace("'", "\\'").replace("$", "\\$")
             members.append(f"  String get {token} => '{literal}';")
         else:
-            params = ", ".join(f"String {n}" for n in names)
+            params = []
+            for n in names:
+                info = (placeholders or {}).get(n) if isinstance(placeholders, dict) else None
+                t = info.get("type", "String") if isinstance(info, dict) else "String"
+                if t not in types:
+                    t = "Object"
+                params.append(f"{t} {n}")
             body = value.replace("\\", "\\\\").replace("'", "\\'").replace("$", "\\$")
             for n in names:
-                body = body.replace("{" + n + "}", f"${n}")
-            members.append(f"  String {token}({params}) => '{body}';")
+                body = body.replace("{" + n + "}", "\x00" + n + "\x00")
+            out = []
+            i = 0
+            while i < len(body):
+                if body[i] == "\x00":
+                    j = body.index("\x00", i + 1)
+                    name = body[i + 1 : j]
+                    nxt = body[j + 1] if j + 1 < len(body) else ""
+                    out.append("${" + name + "}" if (nxt.isascii() and (nxt.isalnum() or nxt == "_")) else "$" + name)
+                    i = j + 1
+                else:
+                    out.append(body[i])
+                    i += 1
+            members.append(f"  String {token}({', '.join(params)}) => '{''.join(out)}';")
 
     OUT.write_text(HEADER + "\n".join(members) + FOOTER, encoding="utf-8")
     print(f"wrote {OUT} with {len(members)} members")

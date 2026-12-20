@@ -9,8 +9,12 @@ data class PetBubble(
     val kind: String,
     /** Device clock; the bubble goes at this time. */
     val untilMs: Long,
+    /** dsh-ui source for a visual reply card; null for a plain speech bubble. */
+    val source: String? = null,
+    /** Whether the visual reply card takes touches. */
+    val interactive: Boolean = false,
 ) {
-    val line: String get() = text
+    val line: String get() = if (source == null) text else ""
 }
 
 /**
@@ -75,10 +79,11 @@ internal class PetTaps(private val timeoutMs: Long, private val slop: Float) {
 /**
  * The standalone pet's visibility and dim rules:
  *
- * - hidden while the switch is off, the window permission is missing, no pack is loaded,
- *   the settings page is in front, or while snoozed;
+ * - hidden while the pet is off (「不显示」), the window permission is missing,
+ *   no pack is loaded, or while snoozed;
  * - paused with the screen off or locked;
- * - otherwise shown: idle time, missing task events and missing bubbles never hide the pet;
+ * - otherwise shown on every app: idle time, missing task events and missing bubbles
+ *   never hide the pet;
  * - dims after [DIM_AFTER_MS] of calm unless 空闲变淡 is off, a bubble is up or something is held.
  */
 class OverlayMachine {
@@ -95,8 +100,6 @@ class OverlayMachine {
     /** A menu or answer holds the pet out and lit. */
     var holding = false
 
-    var appForeground = true
-        private set
     var last: PetPush? = null
         private set
 
@@ -110,10 +113,6 @@ class OverlayMachine {
         val prev = last
         last = p
         if (p.bubble != null && p.bubble.id != prev?.bubble?.id) lastCallAt = now
-    }
-
-    fun onForeground(foreground: Boolean, now: Long) {
-        appForeground = foreground
     }
 
     /** The person touched the pet or its bubble. */
@@ -154,7 +153,6 @@ class OverlayMachine {
         if (!enabled) return hidden("off")
         if (!canHost) return hidden("no window permission")
         if (!hasPet) return hidden("pack not loaded")
-        if (appForeground) return hidden("app on screen")
         if (snoozed(now)) return hidden("snoozed", wakeAt = snoozedUntil)
 
         val p = last

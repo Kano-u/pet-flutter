@@ -48,10 +48,9 @@ class PetPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
         channel?.invokeMethod("scrollTarget", target)
     }
 
-    /** Mirror of PetSettingsView.onResume: resolve the persisted enable request, keep the service alive. */
+    /** Refresh snapshots on resume and make sure an enabled pet has its service alive. */
     fun onActivityResumed() {
-        resolvePendingPermission()
-        if (prefs.overlayEnabled && Settings.canDrawOverlays(activity)) {
+        if (prefs.enabled && Settings.canDrawOverlays(activity)) {
             PetOverlayService.start(activity)
         }
         // 回到前台时总刷新一次快照：悬浮窗权限可能在系统设置里被改过。
@@ -66,8 +65,7 @@ class PetPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
     private fun settlePermission(delayMs: Long) {
         main.postDelayed({
             try {
-                if (resolvePendingPermission()) return@postDelayed
-                if (prefs.overlayEnabled && Settings.canDrawOverlays(activity)) PetOverlayService.start(activity)
+                if (prefs.enabled && Settings.canDrawOverlays(activity)) PetOverlayService.start(activity)
                 pushSnapshot()
             } catch (_: Throwable) {
                 // Activity 已销毁：无须更新。
@@ -75,34 +73,7 @@ class PetPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
         }, delayMs)
     }
 
-    fun onActivityStarted() {
-        PetOverlayService.setAppForeground(activity, true)
-    }
-
-    fun onActivityStopped() {
-        if (!activity.isChangingConfigurations) {
-            PetOverlayService.setAppForeground(activity, false)
-        }
-    }
-
     // ---- enable flow (mirror of PetSettingsView) ----
-
-    fun resolvePendingPermission(): Boolean {
-        if (!prefs.pendingEnable) return false
-        if (Settings.canDrawOverlays(activity)) {
-            prefs.pendingEnable = false
-            prefs.overlayEnabled = true
-            requestNotificationPermissionIfNeeded()
-            PetOverlayService.start(activity)
-            pushSnapshot()
-            return true
-        }
-        // 还没授权：保留 pendingEnable 等稍后的 settlePermission 再核对，
-        // 否则授权晚到一步就会被永久当成「未授权」。
-        prefs.overlayEnabled = false
-        pushSnapshot()
-        return false
-    }
 
     fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -137,26 +108,14 @@ class PetPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
                     if (ok) PetOverlayService.refresh(activity, reloadPack = true)
                     result.success(ok)
                 }
-                "overlay.canHost" -> result.success(Settings.canDrawOverlays(activity))
                 "overlay.openPermissionSettings" -> {
-                    prefs.pendingEnable = true
-                    pushSnapshot()
                     if (!openOverlaySettings()) {
-                        prefs.pendingEnable = false
                         result.error("no_settings", activity.getString(R.string.overlay_settings_missing), null)
                         return
                     }
                     result.success(null)
                 }
-                "overlay.requestNotificationPermission" -> {
-                    requestNotificationPermissionIfNeeded()
-                    result.success(null)
-                }
                 "mcp.status" -> result.success(mcpSnapshot())
-                "app.setForeground" -> {
-                    PetOverlayService.setAppForeground(activity, call.argument<Boolean>("foreground") == true)
-                    result.success(null)
-                }
                 else -> result.notImplemented()
             }
         } catch (t: Throwable) {
@@ -169,8 +128,17 @@ class PetPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
     private fun applyPref(key: String?, args: Any?) {
         when (key) {
             "packId" -> {
-                prefs.packId = args as String
-                PetOverlayService.refresh(activity, reloadPack = true)
+                val id = args as String
+                prefs.packId = id
+                if (id == "none") {
+                    PetOverlayService.stop(activity)
+                } else if (Settings.canDrawOverlays(activity)) {
+                    requestNotificationPermissionIfNeeded()
+                    PetOverlayService.start(activity)
+                    PetOverlayService.refresh(activity, reloadPack = true)
+                } else {
+                    openOverlaySettings()
+                }
             }
             "sizeKey" -> {
                 prefs.sizeKey = args as String
@@ -202,22 +170,6 @@ class PetPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
                 // MCP server 起停是异步的（Service 收到 intent 后才绑定端口），稍后再推状态给 UI。
                 main.postDelayed({ pushSnapshot() }, 300)
                 main.postDelayed({ pushSnapshot() }, 900)
-            }
-            "overlayEnabled" -> {
-                val on = args as Boolean
-                prefs.overlayEnabled = on
-                if (on) {
-                    if (Settings.canDrawOverlays(activity)) {
-                        prefs.pendingEnable = false
-                        PetOverlayService.start(activity)
-                    } else {
-                        prefs.pendingEnable = true
-                        openOverlaySettings()
-                    }
-                } else {
-                    prefs.pendingEnable = false
-                    PetOverlayService.stop(activity)
-                }
             }
             "unhide" -> {
                 prefs.unhide()
@@ -254,7 +206,6 @@ class PetPlugin(private val activity: Activity) : MethodChannel.MethodCallHandle
         put("fade", prefs.fade)
         put("autoTuck", prefs.autoTuck)
         put("roamEnabled", prefs.roamEnabled)
-        put("overlayEnabled", prefs.overlayEnabled)
         put("agentEnabled", prefs.agentEnabled)
         put("hiddenUntil", prefs.hiddenUntil.toDouble())
         put("canHost", Settings.canDrawOverlays(activity))

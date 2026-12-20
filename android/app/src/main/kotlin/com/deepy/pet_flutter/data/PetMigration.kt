@@ -9,6 +9,7 @@ object PetMigration {
     const val K_ALWAYS_SHOW = "always_show"
     const val K_PACK = "pack_id"
     const val K_OVERLAY = "overlay_enabled"
+    const val K_PENDING_ENABLE = "pending_overlay_enable"
 
     data class Plan(
         val removeKeys: Set<String> = emptySet(),
@@ -22,9 +23,11 @@ object PetMigration {
         val remove = LinkedHashSet<String>()
         val updates = LinkedHashMap<String, Any?>()
         if (values.containsKey(K_ALWAYS_SHOW)) remove += K_ALWAYS_SHOW
-        if (values[K_PACK] == "none") {
-            updates[K_PACK] = DEFAULT_PACK
-            updates[K_OVERLAY] = false
+        if (values.containsKey(K_PENDING_ENABLE)) remove += K_PENDING_ENABLE
+        // Old builds kept the pet off with overlay_enabled=false; preserve that as 「不显示」.
+        if (values.containsKey(K_OVERLAY)) {
+            remove += K_OVERLAY
+            if (values[K_OVERLAY] == false) updates[K_PACK] = "none"
         }
         return Plan(remove, updates)
     }

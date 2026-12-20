@@ -7,6 +7,10 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Small dependency-free HTTP/1.1 transport for Streamable HTTP MCP: POST /mcp only,
@@ -26,9 +30,9 @@ class McpHttpServer(
     @Volatile
     private var running = false
     private var serverSocket: ServerSocket? = null
-    @Volatile
-    private var clientSocket: Socket? = null
+    private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
     private var acceptThread: Thread? = null
+    private var workers: ExecutorService? = null
 
     /** Actual bound port (useful when [requestedPort] is 0 in tests). */
     @Volatile
@@ -49,6 +53,9 @@ class McpHttpServer(
             serverSocket = socket
             boundPort = socket.localPort
             running = true
+            workers = Executors.newCachedThreadPool { r ->
+                Thread(r, "pet-mcp-worker").apply { isDaemon = true }
+            }
             val thread = Thread({ acceptLoop(socket) }, "pet-mcp-$boundPort")
             thread.isDaemon = true
             acceptThread = thread
@@ -57,6 +64,8 @@ class McpHttpServer(
             runCatching { socket.close() }
             serverSocket = null
             running = false
+            workers?.shutdownNow()
+            workers = null
             throw e
         }
     }
@@ -64,12 +73,15 @@ class McpHttpServer(
     @Synchronized
     fun stop() {
         running = false
-        runCatching { clientSocket?.close() }
         runCatching { serverSocket?.close() }
-        clientSocket = null
         serverSocket = null
         acceptThread?.interrupt()
         acceptThread = null
+        val sockets = activeSockets.toList()
+        activeSockets.clear()
+        sockets.forEach { runCatching { it.close() } }
+        workers?.shutdownNow()
+        workers = null
     }
 
     private fun acceptLoop(socket: ServerSocket) {
@@ -79,17 +91,37 @@ class McpHttpServer(
             } catch (e: IOException) {
                 break
             }
-            clientSocket = client
+            if (!running) {
+                runCatching { client.close() }
+                break
+            }
+            activeSockets.add(client)
+            val pool = workers
+            if (pool == null) {
+                activeSockets.remove(client)
+                runCatching { client.close() }
+                continue
+            }
             try {
-                handleClient(client)
-            } catch (e: IOException) {
-                // Client went away or the server was stopped; the connection is already done.
-            } catch (t: Throwable) {
-                runCatching { sendPlain(client, 500, "Internal Server Error", "Internal Server Error") }
-            } finally {
-                clientSocket = null
+                pool.execute { serve(client) }
+            } catch (_: RejectedExecutionException) {
+                activeSockets.remove(client)
                 runCatching { client.close() }
             }
+        }
+    }
+
+    /** One connection on a worker thread so a waiting tool never blocks other requests. */
+    private fun serve(client: Socket) {
+        try {
+            handleClient(client)
+        } catch (e: IOException) {
+            // Client went away or the server was stopped; the connection is already done.
+        } catch (t: Throwable) {
+            runCatching { sendPlain(client, 500, "Internal Server Error", "Internal Server Error") }
+        } finally {
+            activeSockets.remove(client)
+            runCatching { client.close() }
         }
     }
 

@@ -135,7 +135,6 @@ class PetInteractionTest {
             canHost = true
             hasPet = true
             interactive = true
-            onForeground(false, now)
             onPush(push(fade = fade), now)
         }
 
@@ -154,12 +153,12 @@ class PetInteractionTest {
         assertEquals(Visibility.SHOWN, machine.decide(601_000L).visibility)
     }
 
-    @Test fun settingsForegroundHidesAndLeavingShowsAgain() {
+    @Test fun missingWindowPermissionHides() {
         val machine = shownMachine()
-        machine.onForeground(true, 2_000L)
-        assertEquals(Visibility.HIDDEN, machine.decide(2_000L).visibility)
-        machine.onForeground(false, 3_000L)
-        assertEquals(Visibility.SHOWN, machine.decide(3_000L).visibility)
+        machine.canHost = false
+        val decision = machine.decide(2_000L)
+        assertEquals(Visibility.HIDDEN, decision.visibility)
+        assertEquals("no window permission", decision.why)
     }
 
     @Test fun lockPausesAndUnlockResumes() {
@@ -249,10 +248,11 @@ class PetInteractionTest {
         assertTrue(machine.decide(30_001L).dimmed)
     }
 
-    @Test fun legacyNoneMigrationNeverEnablesOverlayAndIsIdempotent() {
-        val old = mapOf(
-            "pack_id" to "none",
-            "overlay_enabled" to true,
+    @Test fun legacyOverlaySwitchMigratesToPackSelectionAndIsIdempotent() {
+        val oldOff = mapOf(
+            "pack_id" to "deepy-whale",
+            "overlay_enabled" to false,
+            "pending_overlay_enable" to true,
             "always_show" to true,
             "quiet" to true,
             "fade" to false,
@@ -260,26 +260,32 @@ class PetInteractionTest {
             "custom_last_dp" to 36f,
             "hidden_until" to 9_999L,
         )
-        val plan = com.deepy.pet_flutter.data.PetMigration.plan(old)
+        val plan = com.deepy.pet_flutter.data.PetMigration.plan(oldOff)
         assertTrue("always_show" in plan.removeKeys)
-        assertEquals("deepy-whale", plan.updates["pack_id"])
-        assertEquals(false, plan.updates["overlay_enabled"])
-        val migrated = (old - plan.removeKeys) + plan.updates
-        assertEquals(setOf("pack_id", "overlay_enabled"), plan.updates.keys)
-        assertEquals("deepy-whale", migrated["pack_id"])
-        assertEquals(false, migrated["overlay_enabled"])
+        assertTrue("overlay_enabled" in plan.removeKeys)
+        assertTrue("pending_overlay_enable" in plan.removeKeys)
+        assertEquals("none", plan.updates["pack_id"])
+        val migrated = (oldOff - plan.removeKeys) + plan.updates
+        assertEquals(setOf("pack_id"), plan.updates.keys)
+        assertEquals("none", migrated["pack_id"])
         assertEquals(true, migrated["quiet"])
         assertEquals(false, migrated["fade"])
         assertEquals("custom:36", migrated["size_key"])
         assertEquals(36f, migrated["custom_last_dp"])
         assertEquals(9_999L, migrated["hidden_until"])
+        assertFalse(com.deepy.pet_flutter.data.PetMigration.plan(migrated).changed)
 
-        val again = com.deepy.pet_flutter.data.PetMigration.plan(migrated)
-        assertFalse(again.changed)
+        // Old overlay on with a chosen pack keeps that pet; an old "none" stays off.
+        val oldOn = mapOf("pack_id" to "deepy-whale", "overlay_enabled" to true)
+        val onPlan = com.deepy.pet_flutter.data.PetMigration.plan(oldOn)
+        assertTrue("overlay_enabled" in onPlan.removeKeys)
+        assertTrue(onPlan.updates.isEmpty())
+        assertEquals("deepy-whale", (oldOn - onPlan.removeKeys)["pack_id"])
 
-        // A legacy default with overlay on still turns off when the old pack was "none".
-        val enabledPlan = com.deepy.pet_flutter.data.PetMigration.plan(mapOf("pack_id" to "none"))
-        assertEquals(false, enabledPlan.updates["overlay_enabled"])
+        val oldNone = mapOf("pack_id" to "none", "overlay_enabled" to true)
+        val nonePlan = com.deepy.pet_flutter.data.PetMigration.plan(oldNone)
+        assertTrue(nonePlan.updates.isEmpty())
+        assertEquals("none", (oldNone - nonePlan.removeKeys)["pack_id"])
     }
 
     @Test fun repeatedCellAnimationUsesFrameCellNotPlaybackIndex() {

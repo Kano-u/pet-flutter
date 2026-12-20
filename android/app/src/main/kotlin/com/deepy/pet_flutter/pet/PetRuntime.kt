@@ -147,6 +147,13 @@ class PetRuntime(
         return true
     }
 
+    /** Shows an Agent-owned dsh-ui visual reply card. Returns false in quiet mode. */
+    fun showView(source: String, ttlSeconds: Int): Boolean {
+        if (prefs.quiet) return false
+        bubble("", ttlSeconds * 1_000L, agent = true, source = source, interactive = true)
+        return true
+    }
+
     fun reset() {
         main.removeCallbacks(agentOff)
         agent.clear()
@@ -178,12 +185,24 @@ class PetRuntime(
         reactionLoop = false
     }
 
-    private fun bubble(text: String, ttlMs: Long, agent: Boolean = false) {
+    private fun bubble(
+        text: String,
+        ttlMs: Long,
+        agent: Boolean = false,
+        source: String? = null,
+        interactive: Boolean = false,
+    ) {
         if (prefs.quiet) return
         val now = SystemClock.uptimeMillis()
-        val ttl = if (agent) ttlMs.coerceIn(1_000L, 30_000L) else ttlMs.coerceIn(1_800L, 5_000L)
-        val id = if (agent) "agent-${++bubbleSeq}-${now}" else "local-${now}"
-        val slot = SpeechSlot(id, text, now, now + ttl, now + ttl, agent)
+        val maxTtl = if (source != null) 300_000L else 30_000L
+        val ttl = if (agent) ttlMs.coerceIn(1_000L, maxTtl) else ttlMs.coerceIn(1_800L, 5_000L)
+        val prefix = when {
+            source != null -> "view"
+            agent -> "agent"
+            else -> "local"
+        }
+        val id = if (!agent) "local-${now}" else "$prefix-${++bubbleSeq}-${now}"
+        val slot = SpeechSlot(id, text, now, now + ttl, now + ttl, agent, source, interactive)
         main.removeCallbacks(bubbleOff)
         bubble = slot
         // A speech bubble is more important than a small reaction; publish together.
@@ -212,8 +231,10 @@ class PetRuntime(
                     PetBubble(
                         id = it.id,
                         text = it.text,
-                        kind = "speech",
+                        kind = if (it.source != null) "view" else "speech",
                         untilMs = it.showUntil,
+                        source = it.source,
+                        interactive = it.interactive,
                     )
                 },
                 quiet = prefs.quiet,
@@ -234,6 +255,8 @@ class SpeechSlot(
     val showUntil: Long,
     val wakeAt: Long,
     val agent: Boolean = false,
+    val source: String? = null,
+    val interactive: Boolean = false,
 ) {
     /** Remaining milliseconds, for scheduling the next machine tick. */
     fun remaining(now: Long): Long = (showUntil - now).coerceAtLeast(0)

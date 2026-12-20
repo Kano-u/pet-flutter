@@ -42,6 +42,9 @@ class PetPrefs(context: Context) {
         get() = sp.getString(K_PACK, PetMigration.DEFAULT_PACK) ?: PetMigration.DEFAULT_PACK
         set(v) { sp.edit().putString(K_PACK, v).apply() }
 
+    /** The chosen pet is on screen (anything except 「不显示」). */
+    val enabled: Boolean get() = packId != "none"
+
     var sizeKey: String
         get() = sp.getString(K_SIZE, "medium") ?: "medium"
         set(v) {
@@ -65,18 +68,9 @@ class PetPrefs(context: Context) {
         get() = sp.getBoolean(K_FADE, true)
         set(v) { sp.edit().putBoolean(K_FADE, v).apply() }
 
-    var overlayEnabled: Boolean
-        get() = sp.getBoolean(K_OVERLAY, false)
-        set(v) { sp.edit().putBoolean(K_OVERLAY, v).apply() }
-
     var agentEnabled: Boolean
         get() = sp.getBoolean(K_AGENT, false)
         set(v) { sp.edit().putBoolean(K_AGENT, v).apply() }
-
-    /** True while a user enable request is waiting for the system overlay permission. */
-    var pendingEnable: Boolean
-        get() = sp.getBoolean(K_PENDING_ENABLE, false)
-        set(v) { sp.edit().putBoolean(K_PENDING_ENABLE, v).apply() }
 
     var hiddenUntil: Long
         get() = sp.getLong(K_HIDDEN_UNTIL, 0L)
@@ -128,9 +122,7 @@ class PetPrefs(context: Context) {
         private const val K_FADE = "fade"
         private const val K_AUTO_TUCK = "auto_tuck"
         private const val K_ROAM_ENABLED = "roam_enabled"
-        private const val K_OVERLAY = "overlay_enabled"
         private const val K_AGENT = "agent_control"
-        private const val K_PENDING_ENABLE = "pending_overlay_enable"
         private const val K_HIDDEN_UNTIL = "hidden_until"
         private const val K_CUSTOM_DP = "custom_last_dp"
         private const val K_WELCOME = "seenv_welcome"

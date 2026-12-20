@@ -46,8 +46,10 @@ class McpSettingsSection extends ConsumerWidget {
     final String status;
     if (!prefs.agentEnabled) {
       status = l10n.mcpOff;
-    } else if (!prefs.overlayEnabled) {
+    } else if (!prefs.enabled) {
       status = l10n.mcpNeedsPet;
+    } else if (!prefs.canHost) {
+      status = l10n.botsPetNeedPermission;
     } else if (mcp.running) {
       status = l10n.mcpRunning('${mcp.port ?? port}');
     } else if (mcp.failed) {

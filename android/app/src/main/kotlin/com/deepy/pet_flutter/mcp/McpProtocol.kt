@@ -15,7 +15,7 @@ data class McpReply(
 
 /**
  * Dependency-free MCP JSON-RPC dispatch: legacy initialize handshake (2025-03-26 through
- * 2025-11-25) plus the stateless 2026-07-28 revision, with the same three pet tools.
+ * 2025-11-25) plus the stateless 2026-07-28 revision.
  */
 class McpProtocol(
     private val agent: PetAgent,
@@ -31,16 +31,33 @@ class McpProtocol(
         const val MAX_TEXT_CHARS = 200
         const val MAX_STATE_TTL_SECONDS = 86_400
         const val MAX_BUBBLE_TTL_SECONDS = 30
+        const val MAX_VIEW_BYTES = 16_384
+        const val MAX_VIEW_TTL_SECONDS = 300
+        const val DEFAULT_VIEW_TTL_SECONDS = 30
+        const val MAX_WAIT_SECONDS = 60
 
         val STATES = listOf(
             "idle", "thinking", "working", "juggling", "error",
             "attention", "notification", "sweeping", "carrying", "sleeping",
         )
 
+        private const val VIEW_GUIDE =
+            "Render a dsh-ui visual reply card beside the desktop pet. `source` is the dsh-ui JSON object " +
+                "or markdown containing a ```dsh-ui fenced block (up to 16 KiB UTF-8). Root is usually " +
+                "{\"type\":\"stack\",\"title\":\"…\",\"children\":[…]} (or \"form\" for live v2 cards); " +
+                "common children: text (Markdown), metric, compare, steps, callout, chart " +
+                "(bar/hbar/line/area/donut/scatter/radar/gauge/heatmap/gantt/funnel/waterfall/boxplot/candlestick), " +
+                "options, confirm, quiz, timer/countdown, checklist, plot, and v2 inputs/formulas. " +
+                "Put an options/confirm card last; the user's answer comes back as text starting with " +
+                "\"[dsh-ui reply]\" and can be collected with pet_wait_reply. " +
+                "Not supported: dsh-app HTML mini apps, fullscreen zoom, saving/sharing card images, plugin genui views."
+
         private const val INSTRUCTIONS =
             "Control Deepy, a desktop pet. Use pet_set_state to mirror your task phase " +
-                "(working, thinking, error, ...), pet_say for short progress messages, and " +
-                "pet_get_state to check visibility, quiet mode, or the current bubble."
+                "(working, thinking, error, ...), pet_say for short progress messages, " +
+                "pet_show_view for dsh-ui visual reply cards (charts, comparisons, tap options, quizzes, timers), " +
+                "pet_wait_reply to wait for the user's choice on a visual card, and " +
+                "pet_get_state to check visibility, quiet mode, the current bubble, or the last reply."
     }
 
     private class ToolFailure(message: String) : Exception(message)
@@ -143,7 +160,15 @@ class McpProtocol(
     }
 
     private fun toolsList(id: Any?, modern: Boolean): McpReply {
-        val result = JSONObject().put("tools", JSONArray().put(getStateTool()).put(setStateTool()).put(sayTool()))
+        val result = JSONObject().put(
+            "tools",
+            JSONArray()
+                .put(getStateTool())
+                .put(setStateTool())
+                .put(sayTool())
+                .put(showViewTool())
+                .put(waitReplyTool()),
+        )
         if (modern) {
             result.put("resultType", "complete")
             result.put("ttlMs", 0L)
@@ -226,6 +251,66 @@ class McpProtocol(
             )
     }
 
+    private fun showViewTool(): JSONObject {
+        val props = JSONObject()
+            .put(
+                "source",
+                JSONObject()
+                    .put("type", "string")
+                    .put("minLength", 1)
+                    .put("maxLength", MAX_VIEW_BYTES)
+                    .put("description", "dsh-ui JSON object or markdown with a ```dsh-ui fenced block."),
+            )
+            .put(
+                "ttlSeconds",
+                JSONObject()
+                    .put("type", "integer")
+                    .put("minimum", 1)
+                    .put("maximum", MAX_VIEW_TTL_SECONDS)
+                    .put("default", DEFAULT_VIEW_TTL_SECONDS)
+                    .put("description", "How long the card stays on screen (1-300 seconds)."),
+            )
+        return JSONObject()
+            .put("name", "pet_show_view")
+            .put("description", VIEW_GUIDE)
+            .put(
+                "inputSchema",
+                JSONObject()
+                    .put("type", "object")
+                    .put("properties", props)
+                    .put("required", JSONArray().put("source")),
+            )
+    }
+
+    private fun waitReplyTool(): JSONObject {
+        val props = JSONObject()
+            .put(
+                "cardId",
+                JSONObject()
+                    .put("type", "string")
+                    .put("maxLength", 200)
+                    .put("description", "cardId returned by pet_show_view; omit to wait for any new card reply."),
+            )
+            .put(
+                "timeoutSeconds",
+                JSONObject()
+                    .put("type", "integer")
+                    .put("minimum", 0)
+                    .put("maximum", MAX_WAIT_SECONDS)
+                    .put("default", 30)
+                    .put("description", "How long to wait for the user's answer (0-60 seconds)."),
+            )
+        return JSONObject()
+            .put("name", "pet_wait_reply")
+            .put(
+                "description",
+                "Wait for the user to answer a dsh-ui card shown by pet_show_view (options / confirm / form). " +
+                    "Returns {replied:true, cardId, text} where text starts with \"[dsh-ui reply]\", " +
+                    "or {replied:false, reason} with reason timeout, dismissed, replaced, or cancelled.",
+            )
+            .put("inputSchema", JSONObject().put("type", "object").put("properties", props))
+    }
+
     private fun toolsCall(id: Any?, params: JSONObject?, modern: Boolean): McpReply {
         if (params == null) {
             return rpcError(400, id, -32602, "Invalid params: missing params")
@@ -244,6 +329,8 @@ class McpProtocol(
                 "pet_get_state" -> snapshotJson(agent.snapshot())
                 "pet_set_state" -> setState(args)
                 "pet_say" -> say(args)
+                "pet_show_view" -> showView(args)
+                "pet_wait_reply" -> waitReply(args)
                 else -> throw ToolFailure("Unknown tool: $nameValue")
             }
         } catch (e: ToolFailure) {
@@ -283,6 +370,40 @@ class McpProtocol(
         return out
     }
 
+    private fun showView(args: JSONObject): JSONObject {
+        val raw = args.opt("source")
+        if (raw !is String) throw ToolFailure("source is required and must be a string")
+        val source = raw.trim()
+        if (source.isEmpty()) throw ToolFailure("source must not be empty")
+        if (source.toByteArray(Charsets.UTF_8).size > MAX_VIEW_BYTES) {
+            throw ToolFailure("source must be at most $MAX_VIEW_BYTES UTF-8 bytes")
+        }
+        val ttl = optionalInt(args, "ttlSeconds", 1, MAX_VIEW_TTL_SECONDS) ?: DEFAULT_VIEW_TTL_SECONDS
+        val result = agent.showView(source, ttl)
+        val out = JSONObject().put("displayed", result.displayed)
+        if (result.reason != null) out.put("reason", result.reason)
+        if (result.visibilityReason != null) out.put("visibilityReason", result.visibilityReason)
+        if (result.cardId != null) out.put("cardId", result.cardId)
+        if (result.displayed) out.put("expiresInMs", result.expiresInMs ?: JSONObject.NULL)
+        return out
+    }
+
+    private fun waitReply(args: JSONObject): JSONObject {
+        val cardValue = args.opt("cardId")
+        val cardId = when {
+            cardValue == null || cardValue == JSONObject.NULL -> null
+            cardValue is String && cardValue.length <= 200 -> cardValue.takeIf { it.isNotBlank() }
+            else -> throw ToolFailure("cardId must be a string of at most 200 characters")
+        }
+        val timeout = optionalInt(args, "timeoutSeconds", 0, MAX_WAIT_SECONDS) ?: 30
+        val result = agent.waitReply(cardId, timeout)
+        val out = JSONObject().put("replied", result.replied)
+        if (result.cardId != null) out.put("cardId", result.cardId)
+        if (result.text != null) out.put("text", result.text)
+        if (result.reason != null) out.put("reason", result.reason)
+        return out
+    }
+
     private fun optionalInt(args: JSONObject, key: String, min: Int, max: Int): Int? {
         if (!args.has(key) || args.isNull(key)) return null
         val value = args.get(key)
@@ -307,7 +428,16 @@ class McpProtocol(
         out.put(
             "bubble",
             s.bubble?.let {
-                JSONObject().put("text", it.text).put("expiresInMs", it.expiresInMs)
+                JSONObject()
+                    .put("text", it.text)
+                    .put("expiresInMs", it.expiresInMs)
+                    .put("view", it.view)
+            } ?: JSONObject.NULL,
+        )
+        out.put(
+            "lastReply",
+            s.lastReply?.let {
+                JSONObject().put("cardId", it.cardId).put("text", it.text).put("atMs", it.atMs)
             } ?: JSONObject.NULL,
         )
         return out

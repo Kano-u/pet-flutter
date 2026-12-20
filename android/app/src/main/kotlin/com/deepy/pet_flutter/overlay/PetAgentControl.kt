@@ -9,6 +9,13 @@ import java.util.concurrent.atomic.AtomicReference
 data class AgentBubbleSnapshot(
     val text: String,
     val expiresInMs: Long,
+    val view: Boolean = false,
+)
+
+data class AgentReplySnapshot(
+    val cardId: String,
+    val text: String,
+    val atMs: Long,
 )
 
 data class AgentSnapshot(
@@ -21,6 +28,7 @@ data class AgentSnapshot(
     val stateExpiresInMs: Long?,
     val quiet: Boolean,
     val bubble: AgentBubbleSnapshot?,
+    val lastReply: AgentReplySnapshot? = null,
 )
 
 data class AgentSayResult(
@@ -28,6 +36,14 @@ data class AgentSayResult(
     val reason: String?,
     val visibilityReason: String?,
     val expiresInMs: Long?,
+    val cardId: String? = null,
+)
+
+data class AgentWaitResult(
+    val replied: Boolean,
+    val cardId: String?,
+    val text: String?,
+    val reason: String?,
 )
 
 /** Main-thread control surface used by the MCP server. */
@@ -35,6 +51,8 @@ interface PetAgent {
     fun snapshot(): AgentSnapshot
     fun setState(state: String, tier: Int, ttlSeconds: Int?): AgentSnapshot
     fun say(text: String, ttlSeconds: Int): AgentSayResult
+    fun showView(source: String, ttlSeconds: Int): AgentSayResult
+    fun waitReply(cardId: String?, timeoutSeconds: Int): AgentWaitResult
 }
 
 /** Serializes MCP calls onto the main thread; HTTP threads wait with a bounded timeout. */
@@ -51,6 +69,13 @@ class PetAgentControl(
 
     override fun say(text: String, ttlSeconds: Int): AgentSayResult =
         onMain { engine.sayAgent(text, ttlSeconds) }
+
+    override fun showView(source: String, ttlSeconds: Int): AgentSayResult =
+        onMain { engine.showView(source, ttlSeconds) }
+
+    /** Blocks the calling HTTP worker, never the main thread. */
+    override fun waitReply(cardId: String?, timeoutSeconds: Int): AgentWaitResult =
+        engine.waitReply(cardId, timeoutSeconds)
 
     private fun <T> onMain(block: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()

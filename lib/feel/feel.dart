@@ -12,6 +12,7 @@ enum Haptic {
   thud,
   detent,
   threshold,
+  stopped,
   on,
   off,
   send,
@@ -66,6 +67,7 @@ abstract final class Feel {
       case Haptic.stream:
       case Haptic.streamBreak:
       case Haptic.streamCode:
+      case Haptic.stopped:
         HapticFeedback.selectionClick();
       case Haptic.toolStart:
       case Haptic.toolDone:
@@ -80,6 +82,10 @@ abstract final class Feel {
   static void thud() => haptic(Haptic.thud);
   static void detent() => haptic(Haptic.detent);
   static void threshold() => haptic(Haptic.threshold);
+  static void press() => haptic(Haptic.press);
+
+  /// dsh-go's moment: one haptic beat, with an optional sound cue ignored here.
+  static void moment(Haptic kind, [Object? sound]) => haptic(kind);
 
   static void toggle(bool on) => haptic(on ? Haptic.on : Haptic.off);
 

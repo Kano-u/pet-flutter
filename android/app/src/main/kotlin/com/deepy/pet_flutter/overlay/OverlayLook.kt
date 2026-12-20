@@ -2,17 +2,7 @@ package com.deepy.pet_flutter.overlay
 
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Canvas
-import android.graphics.ColorFilter
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.RectF
-import android.graphics.Shader
-import android.graphics.drawable.Drawable
 import android.util.TypedValue
-import com.deepy.pet_flutter.pet.Tail
 
 /**
  * 悬浮窗的「雾蓝」配色与卡片绘制，取自 dsh-go 的 OverlayViews.kt（OverlayPalette / BubbleBackground）。
@@ -48,99 +38,3 @@ internal class OverlayPalette(
 
 internal fun Context.dp(v: Float): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics).toInt()
-
-/**
- * 带小尾巴的圆角卡片：从上到下的微弱渐变、顶部一道高光、发丝描边与柔和投影；尾巴与卡片并成一条轮廓。
- * [tailAt] 是沿那条边（[Tail.DOWN] / [Tail.UP] 为 x，[Tail.LEFT] / [Tail.RIGHT] 为 y）的位置。
- * 卡片四周内缩 [shade] px，留出投影落下的空间。
- */
-internal class BubbleBackground(
-    private val palette: OverlayPalette,
-    private val radius: Float,
-    private val tailW: Float,
-    val tailH: Float,
-    private val strokeW: Float,
-    val shade: Float = 0f,
-) : Drawable() {
-    var tailAt = 0f
-    var tail: Tail? = Tail.DOWN
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        if (shade > 0f) setShadowLayer(shade * 0.75f, 0f, shade * 0.3f, palette.shadow)
-    }
-    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = strokeW }
-    private val hairline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = palette.hairline; style = Paint.Style.STROKE; strokeWidth = strokeW
-    }
-    private val path = Path()
-    private val tailPath = Path()
-    private val box = RectF()
-    private var shadedTop = Float.NaN
-    private var shadedBottom = Float.NaN
-
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        val inset = strokeW / 2 + shade
-        val pointing = tail
-        val t = if (pointing == null) 0f else tailH
-        box.set(
-            b.left + inset + (if (pointing == Tail.LEFT) t else 0f),
-            b.top + inset + (if (pointing == Tail.UP) t else 0f),
-            b.right - inset - (if (pointing == Tail.RIGHT) t else 0f),
-            b.bottom - inset - (if (pointing == Tail.DOWN) t else 0f),
-        )
-        if (box.top != shadedTop || box.bottom != shadedBottom) {
-            // The surface falls over the card's height; the rim of light is gone a little way down.
-            fill.shader = LinearGradient(0f, box.top, 0f, box.bottom, palette.surfaceTop, palette.surfaceBottom, Shader.TileMode.CLAMP)
-            val fade = minOf(box.height() / 3, radius * 1.5f)
-            rim.shader = LinearGradient(0f, box.top, 0f, box.top + fade, palette.rim, palette.rim and 0x00FFFFFF, Shader.TileMode.CLAMP)
-            shadedTop = box.top
-            shadedBottom = box.bottom
-        }
-        path.reset()
-        path.addRoundRect(box, radius, radius, Path.Direction.CW)
-        if (pointing != null) {
-            tailPath.reset()
-            val at = tailAt + shade
-            when (pointing) {
-                Tail.DOWN, Tail.UP -> {
-                    val tx = at.coerceIn(box.left + radius, maxOf(box.left + radius, box.right - radius))
-                    val edge = if (pointing == Tail.DOWN) box.bottom - strokeW else box.top + strokeW
-                    val tip = if (pointing == Tail.DOWN) box.bottom + tailH else box.top - tailH
-                    tailPath.moveTo(tx - tailW / 2, edge)
-                    tailPath.lineTo(tx, tip)
-                    tailPath.lineTo(tx + tailW / 2, edge)
-                }
-                Tail.LEFT, Tail.RIGHT -> {
-                    // A short card: the tail may start on the corners' curve, the union covers it.
-                    val ty = at.coerceIn(box.top + tailW / 2, maxOf(box.top + tailW / 2, box.bottom - tailW / 2))
-                    val edge = if (pointing == Tail.RIGHT) box.right - strokeW else box.left + strokeW
-                    val tip = if (pointing == Tail.RIGHT) box.right + tailH else box.left - tailH
-                    tailPath.moveTo(edge, ty - tailW / 2)
-                    tailPath.lineTo(tip, ty)
-                    tailPath.lineTo(edge, ty + tailW / 2)
-                }
-            }
-            tailPath.close()
-            path.op(tailPath, Path.Op.UNION)
-        }
-        canvas.drawPath(path, fill)
-        canvas.drawPath(path, rim)
-        canvas.drawPath(path, hairline)
-    }
-
-    override fun setAlpha(alpha: Int) {
-        fill.alpha = alpha
-        rim.alpha = alpha
-        hairline.alpha = (palette.hairline ushr 24) * alpha / 255
-    }
-
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        fill.colorFilter = colorFilter
-        rim.colorFilter = colorFilter
-        hairline.colorFilter = colorFilter
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
-}

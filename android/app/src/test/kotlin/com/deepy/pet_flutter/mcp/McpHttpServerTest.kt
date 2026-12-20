@@ -107,7 +107,7 @@ class McpHttpServerTest {
 
         val tools = rpc("tools/list")
         assertEquals(200, tools.status)
-        assertEquals(3, JSONObject(tools.body).getJSONObject("result").getJSONArray("tools").length())
+        assertEquals(5, JSONObject(tools.body).getJSONObject("result").getJSONArray("tools").length())
 
         val call = rpc(
             "tools/call",

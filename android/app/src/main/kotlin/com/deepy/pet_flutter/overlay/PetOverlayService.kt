@@ -41,7 +41,6 @@ class PetOverlayService : Service() {
         private const val ACTION_STOP = "com.deepy.pet_flutter.action.STOP_OVERLAY"
         private const val ACTION_REFRESH_MCP = "com.deepy.pet_flutter.action.REFRESH_MCP"
 
-        @Volatile private var appForeground = false
         private var active: PetOverlayEngine? = null
         private var lastNotifKey: String? = null
         @Volatile private var startRequested = false
@@ -50,7 +49,7 @@ class PetOverlayService : Service() {
         fun mcpStatus(): McpStatus = mcpStatusValue
 
         fun start(context: Context) {
-            if (!PetPrefs(context).overlayEnabled) return
+            if (!PetPrefs(context).enabled) return
             if (startRequested || active != null) return
             startRequested = true
             val intent = Intent(context, PetOverlayService::class.java)
@@ -71,7 +70,7 @@ class PetOverlayService : Service() {
             val engine = active
             if (engine != null) {
                 engine.refresh(reloadPack)
-            } else if (PetPrefs(context).overlayEnabled) {
+            } else if (PetPrefs(context).enabled) {
                 start(context)
             }
         }
@@ -84,7 +83,7 @@ class PetOverlayService : Service() {
             }
             val engine = active
             if (engine == null) {
-                if (!prefs.overlayEnabled) mcpStatusValue = McpStatus.Stopped
+                if (!prefs.enabled) mcpStatusValue = McpStatus.Stopped
                 return
             }
             runCatching {
@@ -92,11 +91,6 @@ class PetOverlayService : Service() {
                     Intent(context, PetOverlayService::class.java).setAction(ACTION_REFRESH_MCP),
                 )
             }
-        }
-
-        fun setAppForeground(context: Context, foreground: Boolean) {
-            appForeground = foreground
-            active?.setAppForeground(foreground)
         }
 
         /** Updates the foreground notification after visibility, hidden time or pack errors change. */
@@ -172,8 +166,7 @@ class PetOverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             val prefs = PetPrefs(this)
-            prefs.overlayEnabled = false
-            prefs.pendingEnable = false
+            prefs.packId = "none"
             prefs.unhide()
             stopMcp()
             active?.destroy()
@@ -185,7 +178,7 @@ class PetOverlayService : Service() {
             return START_NOT_STICKY
         }
         val prefs = PetPrefs(this)
-        if (!prefs.overlayEnabled) {
+        if (!prefs.enabled) {
             stopMcp()
             active?.destroy()
             active = null
@@ -199,7 +192,6 @@ class PetOverlayService : Service() {
         if (active == null) {
             val engine = PetOverlayEngine(this)
             active = engine
-            engine.setAppForeground(appForeground)
             engine.start()
         }
         syncMcp()
@@ -226,7 +218,7 @@ class PetOverlayService : Service() {
     private fun syncMcp() {
         val prefs = PetPrefs(this)
         val engine = active
-        if (!prefs.agentEnabled || !prefs.overlayEnabled || engine == null) {
+        if (!prefs.agentEnabled || !prefs.enabled || engine == null) {
             stopMcp()
             return
         }

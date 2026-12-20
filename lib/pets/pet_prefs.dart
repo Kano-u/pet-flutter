@@ -27,7 +27,6 @@ class PetPrefs {
     this.fade = true,
     this.autoTuck = false,
     this.roamEnabled = false,
-    this.overlayEnabled = false,
     this.agentEnabled = false,
     this.hiddenUntil,
     this.canHost = false,
@@ -53,9 +52,6 @@ class PetPrefs {
 
   /// 「跳跳游走」.
   final bool roamEnabled;
-
-  /// 「App 外显示」 (the floating overlay).
-  final bool overlayEnabled;
 
   /// 「允许 Agent 控制桌宠」 (the built-in MCP server).
   final bool agentEnabled;
@@ -83,7 +79,6 @@ class PetPrefs {
     fade: s.fade,
     autoTuck: s.autoTuck,
     roamEnabled: s.roamEnabled,
-    overlayEnabled: s.overlayEnabled,
     agentEnabled: s.agentEnabled,
     hiddenUntil: s.hiddenUntil,
     canHost: s.canHost,
@@ -121,7 +116,7 @@ class PetPrefsController extends Notifier<PetPrefs> {
     if (ref.mounted) state = PetPrefs.fromSnapshot(snap);
   }
 
-  /// A pet, or [noPetId]. Choosing one also brings a hidden pet back.
+  /// A pet, or [noPetId]. Choosing one opens the pet; choosing 不显示 closes it.
   Future<void> setPack(String id) async {
     final snap = await PetBridge.setPref('packId', id);
     await PetBridge.setPref('unhide', true);
@@ -143,7 +138,6 @@ class PetPrefsController extends Notifier<PetPrefs> {
   Future<void> setFade(bool v) => _set('fade', v);
   Future<void> setAutoTuck(bool v) => _set('autoTuck', v);
   Future<void> setRoamEnabled(bool v) => _set('roamEnabled', v);
-  Future<void> setOverlayEnabled(bool v) => _set('overlayEnabled', v);
   Future<void> setAgentEnabled(bool v) => _set('agentEnabled', v);
   Future<void> unhide() => _set('unhide', true);
 }

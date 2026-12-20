@@ -92,7 +92,6 @@ class PetOverlayEngine(private val context: Context) {
     private var started = false
     private var evaluating = false
     private var reevaluate = false
-    private var isForeground = false
     private var interactive = true
     private var packFailed = false
 
@@ -136,12 +135,32 @@ class PetOverlayEngine(private val context: Context) {
     private var dismissTarget: PetDismissTargetView? = null
     private var dismissParams: WindowManager.LayoutParams? = null
     private var targetCenter = WindowPos(0, 0)
-    private var bubbleView: PetOverlayBubble? = null
-    private var bubbleParams: WindowManager.LayoutParams? = null
-    private var bubbleAttached = false
+    private var visualHost: PetVisualHost? = null
+    private val replies = VisualReplies()
+    private var bubbleId: String? = null
     private var bubbleText: String? = null
-    private var bubbleTail: Tail = Tail.DOWN
-    private var bubbleAnim: ValueAnimator? = null
+    private var bubbleSource: String? = null
+    private var bubbleInteractive = false
+    private var bubbleKind: String? = null
+    private var bubbleMeasured: BubbleMeasured? = null
+
+    private data class BubbleMeasured(val w: Float, val h: Float, val tailPx: Float, val shadePx: Float)
+
+    private val visualListener = object : PetVisualHost.Listener {
+        override fun onVisualReady() {}
+
+        override fun onVisualSize(id: String, kind: String, w: Float, h: Float, tailPx: Float, shadePx: Float) {
+            if (id != bubbleId) return
+            bubbleMeasured = BubbleMeasured(w, h, tailPx, shadePx)
+            placeBubble(id)
+        }
+
+        override fun onVisualReply(id: String, text: String) {
+            if (id == bubbleId) replies.recordReply(id, text)
+        }
+
+        override fun onVisualFocus(id: String?, focused: Boolean) {}
+    }
 
     private var menuView: PetMenuView? = null
     private var menuParams: WindowManager.LayoutParams? = null
@@ -194,6 +213,9 @@ class PetOverlayEngine(private val context: Context) {
         runCatching {
             ContextCompat.registerReceiver(context, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         }
+        val host = PetVisualHost(context, visualListener)
+        visualHost = host
+        host.start()
         reloadPack()
         evaluate()
     }
@@ -215,7 +237,7 @@ class PetOverlayEngine(private val context: Context) {
         } else {
             runtime?.refreshPrefs()
         }
-        if (prefs.quiet) removeBubbleView()
+        if (prefs.quiet) clearBubble()
         applyAutoTuckChange()
         evaluate()
     }
@@ -275,20 +297,8 @@ class PetOverlayEngine(private val context: Context) {
         if (l != null && v != null && p != null) {
             rest = if (tucked) tuckedRest(dock, area) else dockedRest(dock, area, l)
             applyRest()
-            bubbleText?.let { positionBubble(it) }
+            bubbleId?.let { if (bubbleMeasured != null) placeBubble(it) }
         }
-        evaluate()
-    }
-
-    fun setAppForeground(foreground: Boolean) {
-        if (foreground == isForeground) {
-            evaluate()
-            return
-        }
-        isForeground = foreground
-        val now = SystemClock.uptimeMillis()
-        machine.onForeground(foreground, now)
-        if (!foreground) lastActivityAt = now
         evaluate()
     }
     // ---- Agent control (MCP) ---------------------------------------------------------------------
@@ -319,8 +329,9 @@ class PetOverlayEngine(private val context: Context) {
             stateExpiresInMs = state.expiresInMs,
             quiet = prefs.quiet,
             bubble = if (prefs.quiet) null else bubble?.let {
-                AgentBubbleSnapshot(it.text, it.remaining(now))
+                AgentBubbleSnapshot(it.text, it.remaining(now), view = it.source != null)
             },
+            lastReply = replies.lastReply()?.let { AgentReplySnapshot(it.cardId, it.text, it.atMs) },
         )
     }
 
@@ -346,6 +357,30 @@ class PetOverlayEngine(private val context: Context) {
         return AgentSayResult(true, null, null, slot?.remaining(now))
     }
 
+    fun showView(source: String, ttlSeconds: Int): AgentSayResult {
+        val rt = runningRuntime()
+        val now = SystemClock.uptimeMillis()
+        if (prefs.quiet) return AgentSayResult(false, "quiet", null, null)
+        val decision = machine.peek(now)
+        if (decision.visibility != Visibility.SHOWN) {
+            val why = "${visibilityName(decision.visibility)}: ${decision.why}"
+            return AgentSayResult(false, null, why, null)
+        }
+        if (!rt.showView(source, ttlSeconds)) {
+            return AgentSayResult(false, "quiet", null, null)
+        }
+        val slot = rt.currentBubble(now)
+        // Register before the posted publish/evaluate runs so an immediate
+        // pet_wait_reply for this card id does not see an unknown card.
+        slot?.id?.let { replies.activate(it) }
+        return AgentSayResult(true, null, null, slot?.remaining(now), cardId = slot?.id)
+    }
+
+    /** Blocks the MCP worker (never the main thread) until the user answers or the card goes. */
+    fun waitReply(cardId: String?, timeoutSeconds: Int): AgentWaitResult {
+        val outcome = replies.wait(cardId, timeoutSeconds.coerceIn(0, 60) * 1000L)
+        return AgentWaitResult(outcome.replied, outcome.cardId, outcome.text, outcome.reason)
+    }
 
     fun destroy() {
         started = false
@@ -357,6 +392,13 @@ class PetOverlayEngine(private val context: Context) {
         cancelPeek()
         cancelMove()
         detachVisuals()
+        replies.shutdown()
+        visualHost?.destroy()
+        visualHost = null
+        bubbleId = null
+        bubbleText = null
+        bubbleSource = null
+        bubbleMeasured = null
         loaded?.release()
         loaded = null
         pressed = false
@@ -406,6 +448,13 @@ class PetOverlayEngine(private val context: Context) {
             return
         }
         detachVisuals()
+        replies.cancelActive()
+        visualHost?.destroy()
+        visualHost = null
+        bubbleId = null
+        bubbleText = null
+        bubbleSource = null
+        bubbleMeasured = null
         loaded?.release()
         loaded = next
         packFailed = failed
@@ -437,7 +486,7 @@ class PetOverlayEngine(private val context: Context) {
             lastCanDraw = canDraw
             hostFailed = false
         }
-        machine.enabled = prefs.overlayEnabled
+        machine.enabled = prefs.enabled
         machine.canHost = canDraw && !hostFailed
         machine.holding = dragging || menuView != null
         val wallRemaining = prefs.hiddenUntil - System.currentTimeMillis()
@@ -456,7 +505,6 @@ class PetOverlayEngine(private val context: Context) {
         try {
             val now = SystemClock.uptimeMillis()
             syncMachineClock(now)
-            if (machine.appForeground != isForeground) machine.onForeground(isForeground, now)
             val decision = machine.decide(now)
             if (roaming && (decision.visibility != Visibility.SHOWN || decision.bubble != null ||
                     menuView != null || !animationsOn())) cancelRoam()
@@ -481,7 +529,7 @@ class PetOverlayEngine(private val context: Context) {
         if (petView == null) return
         syncPlayer(now)
         setDimmed(decision.dimmed)
-        syncBubble(decision.bubble?.line)
+        syncBubble(decision.bubble)
         updateTuck(now, decision)
         frameTick()
     }
@@ -581,7 +629,7 @@ class PetOverlayEngine(private val context: Context) {
         p.x = at.x + next.left
         p.y = at.y + next.top
         runCatching { wm.updateViewLayout(v, p) }
-        if (bubbleView != null) bubbleText?.let { positionBubble(it) }
+        bubbleId?.let { if (bubbleMeasured != null) placeBubble(it) }
     }
 
     // ---- attach / detach -------------------------------------------------------------------------
@@ -656,7 +704,7 @@ class PetOverlayEngine(private val context: Context) {
             dismissMenu(false, animated = false)
             removeDismissTarget()
             disposeDismissTarget()
-            removeBubbleView()
+            clearBubble()
             val v = petView
             petView = null
             petParams = null
@@ -991,7 +1039,7 @@ class PetOverlayEngine(private val context: Context) {
     private var roaming = false
     private fun roamBlocked(decision: Decision, now: Long): Boolean =
         !prefs.roamEnabled || decision.visibility != Visibility.SHOWN || !animationsOn() ||
-            tucked || peeking || pressed || dragging || menuView != null || bubbleView != null ||
+            tucked || peeking || pressed || dragging || menuView != null || bubbleId != null ||
             machine.last?.reaction != null || roaming
 
     private fun canRoam(decision: Decision, now: Long): Boolean =
@@ -1070,186 +1118,114 @@ class PetOverlayEngine(private val context: Context) {
 
     // ---- bubble ----------------------------------------------------------------------------------
 
-    private fun syncBubble(text: String?) {
-        if (text == null) {
-            if (bubbleView == null) return
-            if (!animationsOn() || prefs.quiet || dragging) removeBubbleView() else fadeOutBubble()
+    /** Shows or clears the Flutter-rendered popup (plain text bubble or dsh-ui card). */
+    private fun syncBubble(bubble: com.deepy.pet_flutter.pet.PetBubble?) {
+        if (bubble == null) {
+            if (bubbleId != null) clearBubble("dismissed")
             return
         }
-        val existing = bubbleView
-        if (existing == null) {
-            cancelBubbleAnim()
-            val v = PetOverlayBubble(context)
-            val p = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                overlayType(),
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT,
-            ).apply { gravity = Gravity.TOP or Gravity.START; setCanPlayMoveAnimation(false) }
-            bubbleView = v
-            bubbleParams = p
-            bubbleAttached = false
-            bubbleText = text
-            if (!positionBubble(text)) {
-                bubbleView = null
-                bubbleParams = null
-                bubbleText = null
-                return
-            }
-            if (!bubbleAttached) {
-                bubbleView = null
-                bubbleParams = null
-                bubbleText = null
-                return
-            }
-            if (animationsOn()) animateBubbleIn(v) else {
-                v.alpha = 1f
-                v.scaleX = 1f
-                v.scaleY = 1f
-            }
-        } else if (bubbleText != text || bubbleAnim != null) {
-            // A newer message replaces the shown one and cancels any pending fade-out.
-            val changed = bubbleText != text
-            bubbleText = text
-            cancelBubbleAnim()
-            existing.alpha = 1f
-            existing.scaleX = 1f
-            existing.scaleY = 1f
-            existing.translationX = 0f
-            existing.translationY = 0f
-            if (changed) positionBubble(text)
+        if (bubbleId == bubble.id) return
+        val old = bubbleId
+        if (old != null) {
+            visualHost?.clear(old)
+            replies.end(old, "replaced")
         }
+        bubbleId = bubble.id
+        bubbleText = bubble.text
+        bubbleSource = bubble.source
+        bubbleInteractive = bubble.interactive
+        val isView = bubble.source != null
+        bubbleKind = if (isView) "view" else "text"
+        bubbleMeasured = null
+        if (isView) replies.activate(bubble.id)
+        val area = safeArea()
+        val margin = marginPx()
+        val d = density.coerceAtLeast(0.1f)
+        val maxWidthDp = if (isView) {
+            val avail = (area.screenW - area.left - area.right - 2 * margin) / d
+            minOf(avail, 340f).coerceAtLeast(200f)
+        } else 300f
+        val maxHeightDp = if (isView) {
+            val avail = (area.screenH - area.top - area.bottom - 2 * margin) / d
+            minOf(avail, 600f).coerceAtLeast(160f)
+        } else 400f
+        var host = visualHost
+        if (host == null) {
+            host = PetVisualHost(context, visualListener).also { visualHost = it; it.start() }
+        }
+        host.show(
+            PetVisualHost.ShowRequest(
+                id = bubble.id,
+                kind = bubbleKind!!,
+                text = if (isView) null else bubble.text,
+                source = bubble.source,
+                interactive = isView || bubble.interactive,
+                maxWidthDp = maxWidthDp,
+                maxHeightDp = maxHeightDp,
+            ),
+        )
     }
 
-    private fun positionBubble(text: String): Boolean {
-        val v = bubbleView ?: return false
-        val p = bubbleParams ?: return false
-        val l = loaded ?: return false
-        val pet = petView ?: return false
+    private fun clearBubble(reason: String = "dismissed") {
+        val id = bubbleId ?: return
+        visualHost?.clear(id)
+        replies.end(id, reason)
+        bubbleId = null
+        bubbleText = null
+        bubbleSource = null
+        bubbleInteractive = false
+        bubbleKind = null
+        bubbleMeasured = null
+    }
+
+    private fun placeBubble(id: String) {
+        if (id != bubbleId) return
+        val host = visualHost ?: return
+        val m = bubbleMeasured ?: return
+        val l = loaded ?: return
+        val pet = petView ?: return
         val area = safeArea()
         val margin = marginPx()
         val gap = (4f * density).toInt()
-        v.bind(text)
-        val (bw, bh) = v.measureCard()
         val body = l.frames.body.at(rest)
         val art = l.frames.art(pet.shown).at(rest)
-        val place = EdgeSnap.bubble(
-            body, art, dock.side, bw, bh, v.tailPx, area, gap, margin, (20f * density).toInt(),
-        )
-        v.setTail(place.tailAt, place.tail)
-        bubbleTail = place.tail
-        val s = v.shadePx
-        // Scale-and-fade originates where the tail meets the pet's side of the bubble.
-        when (place.tail) {
-            Tail.DOWN -> { v.pivotX = (s + place.tailAt).toFloat(); v.pivotY = (s + place.h).toFloat() }
-            Tail.UP -> { v.pivotX = (s + place.tailAt).toFloat(); v.pivotY = s.toFloat() }
-            Tail.RIGHT -> { v.pivotX = (s + place.w).toFloat(); v.pivotY = (s + place.tailAt).toFloat() }
-            Tail.LEFT -> { v.pivotX = s.toFloat(); v.pivotY = (s + place.tailAt).toFloat() }
+        val bw = (m.w * density).roundToInt().coerceAtLeast(1)
+        val bh = (m.h * density).roundToInt().coerceAtLeast(1)
+        if (bubbleKind == "text") {
+            val tailPx = (m.tailPx * density).roundToInt().coerceAtLeast(0)
+            val shadePx = (m.shadePx * density).roundToInt().coerceAtLeast(0)
+            val place = EdgeSnap.bubble(
+                body, art, dock.side, bw, bh, tailPx, area, gap, margin, (20f * density).toInt(),
+            )
+            host.place(
+                id,
+                place.pos.x - shadePx,
+                place.pos.y - shadePx,
+                place.w + 2 * shadePx,
+                place.h + 2 * shadePx,
+                tailName(place.tail),
+                place.tailAt,
+            )
+        } else {
+            val left = area.left + margin
+            val right = area.screenW - area.right - margin
+            val top = area.top + margin
+            val bottom = area.screenH - area.bottom - margin
+            val w = bw.coerceAtMost(maxOf(1, right - left))
+            val h = bh.coerceAtMost(maxOf(1, bottom - top))
+            val x = (body.centerX - w / 2).coerceIn(left, maxOf(left, right - w))
+            var y = art.top - gap - h
+            if (y < top) y = art.bottom + gap
+            y = y.coerceIn(top, maxOf(top, bottom - h))
+            host.place(id, x, y, w, h)
         }
-        p.x = place.pos.x - s
-        p.y = place.pos.y - s
-        p.width = place.w + 2 * s
-        p.height = place.h + 2 * s
-        if (!bubbleAttached) {
-            bubbleAttached = runCatching { wm.addView(v, p) }.isSuccess
-            return bubbleAttached
-        }
-        runCatching { wm.updateViewLayout(v, p) }
-        return true
     }
 
-    private fun animateBubbleIn(v: PetOverlayBubble) {
-        cancelBubbleAnim()
-        val d = 4f * density
-        // Comes out of the tail's side, towards where it rests, growing a little from the tail's tip.
-        val fromX = if (bubbleTail == Tail.RIGHT) d else if (bubbleTail == Tail.LEFT) -d else 0f
-        val fromY = if (bubbleTail == Tail.DOWN) d else if (bubbleTail == Tail.UP) -d else 0f
-        v.alpha = 0f
-        v.scaleX = 0.94f
-        v.scaleY = 0.94f
-        v.translationX = fromX
-        v.translationY = fromY
-        val a = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 220L
-            interpolator = easing
-            addUpdateListener { anim ->
-                if (bubbleAnim !== anim || bubbleView !== v) return@addUpdateListener
-                val f = anim.animatedValue as Float
-                v.alpha = f
-                val s = 0.94f + 0.06f * f
-                v.scaleX = s
-                v.scaleY = s
-                v.translationX = fromX * (1f - f)
-                v.translationY = fromY * (1f - f)
-            }
-            addListener(object : Animator.AnimatorListener {
-                override fun onAnimationStart(animation: Animator) {}
-                override fun onAnimationCancel(animation: Animator) {}
-                override fun onAnimationRepeat(animation: Animator) {}
-                override fun onAnimationEnd(animation: Animator) {
-                    if (bubbleAnim === animation) bubbleAnim = null
-                }
-            })
-        }
-        bubbleAnim = a
-        a.start()
-    }
-
-    private fun fadeOutBubble() {
-        val v = bubbleView ?: return
-        cancelBubbleAnim()
-        if (!animationsOn()) {
-            removeBubbleView()
-            return
-        }
-        val from = v.alpha
-        val a = ValueAnimator.ofFloat(from, 0f).apply {
-            duration = Motion.BUBBLE_OUT_MS
-            interpolator = easing
-            addUpdateListener { anim ->
-                if (bubbleAnim === anim && bubbleView === v) v.alpha = anim.animatedValue as Float
-            }
-            addListener(object : Animator.AnimatorListener {
-                override fun onAnimationStart(animation: Animator) {}
-                override fun onAnimationCancel(animation: Animator) {}
-                override fun onAnimationRepeat(animation: Animator) {}
-                override fun onAnimationEnd(animation: Animator) {
-                    if (bubbleAnim !== animation || bubbleView !== v) return
-                    bubbleAnim = null
-                    detachBubbleView()
-                }
-            })
-        }
-        bubbleAnim = a
-        a.start()
-    }
-
-    private fun cancelBubbleAnim() {
-        val a = bubbleAnim
-        bubbleAnim = null
-        a?.cancel()
-    }
-
-    private fun detachBubbleView() {
-        val v = bubbleView
-        if (v != null) {
-            v.animate().cancel()
-            if (bubbleAttached) runCatching { wm.removeView(v) }
-        }
-        bubbleView = null
-        bubbleParams = null
-        bubbleAttached = false
-        bubbleText = null
-    }
-
-    private fun removeBubbleView() {
-        cancelBubbleAnim()
-        detachBubbleView()
+    private fun tailName(tail: Tail): String = when (tail) {
+        Tail.DOWN -> "down"
+        Tail.UP -> "up"
+        Tail.LEFT -> "left"
+        Tail.RIGHT -> "right"
     }
 
     // ---- menu ------------------------------------------------------------------------------------
@@ -1283,7 +1259,7 @@ class PetOverlayEngine(private val context: Context) {
         // The fan blooms around where she is: out from the edge first.
         untuck(snap = true)
         runtime?.dismissBubble()
-        removeBubbleView()
+        clearBubble()
         if (!started) return
         val existing = menuView
         if (existing != null) {
@@ -1490,7 +1466,7 @@ class PetOverlayEngine(private val context: Context) {
         dragDy = 0
         dragHintShown = false
         dropAim.begin()
-        removeBubbleView()
+        clearBubble()
         if (v != null) {
             val at = PetFrames.windowAt(rest, v.frame)
             dragAllowLeft = maxOf(0, area.left - at.x)

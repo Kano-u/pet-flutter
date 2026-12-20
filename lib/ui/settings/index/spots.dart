@@ -918,14 +918,6 @@ abstract final class Spots {
     title: (l) => l.botsPetQuiet,
     keywords: (l) => l.searchKwPetQuiet,
   );
-  static final petOutsideApp = SettingSpot(
-    'pet-outside-app',
-    page: SettingsPageId.pets,
-    title: (l) => l.botsPetOutsideApp,
-    keywords: (l) => l.searchKwPetOutside,
-    androidOnly: true,
-    iosToo: true,
-  );
   static final petDisplayWhen = SettingSpot(
     'pet-display-when',
     page: SettingsPageId.pets,
@@ -1387,7 +1379,6 @@ final _rows = <SettingSpot>[
   Spots.wallpaper,
   Spots.petSize,
   Spots.petQuiet,
-  Spots.petOutsideApp,
   Spots.petDisplayWhen,
   Spots.petOverlayFade,
   Spots.petOverlayShows,

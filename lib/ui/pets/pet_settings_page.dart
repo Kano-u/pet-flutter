@@ -101,7 +101,7 @@ class PetSettingsPage extends ConsumerWidget {
                   ),
                 ],
               ),
-              // App 外显示 (the overlay).
+              // 悬浮窗显示（权限 / 变淡 / 立即显示）.
               const PetOverlaySettingsSection(),
               // Agent 控制（MCP）.
               const McpSettingsSection(),
