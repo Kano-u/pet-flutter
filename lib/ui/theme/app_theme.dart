@@ -33,56 +33,67 @@ import 'typography.dart';
 /// [instantPages] 让二级页的推入 / 退出不花时间(动画开关关掉时)。
 ///
 /// [fluid] 灵动档:默认水波换成按压光晕([AppInkGlow])。
+///
+/// [floating] 悬浮窗用:表面换成不透明(见 [DshSurfaces.forOverlay]),
+/// 叠在任意应用上卡片与文字都清晰可读。
 ThemeData buildLightTheme({
   AppAccent accent = AppAccent.mist,
   bool glassBlur = true,
+  bool floating = false,
   Locale? glyphLocale,
   bool instantPages = false,
   bool fluid = false,
   ThemePack? themePack,
   Map<String, String> loadedFonts = const {},
-}) => _build(
-  applyThemePackScheme(DshPalette.lightScheme(accent), themePack),
-  applyThemePackColors(DshColors.forAccent(Brightness.light, accent), themePack, Brightness.light),
-  applyThemePackSurfaces(
-    DshSurfaces.light(accent, blurEnabled: glassBlur),
+}) {
+  final base = DshSurfaces.light(accent, blurEnabled: glassBlur);
+  return _build(
+    applyThemePackScheme(DshPalette.lightScheme(accent), themePack),
+    applyThemePackColors(DshColors.forAccent(Brightness.light, accent), themePack, Brightness.light),
+    applyThemePackSurfaces(
+      floating ? base.forOverlay(Brightness.light) : base,
+      themePack,
+      Brightness.light,
+      blurEnabled: glassBlur && !floating,
+    ),
+    accent,
+    glyphLocale,
+    instantPages,
+    fluid,
     themePack,
-    Brightness.light,
-    blurEnabled: glassBlur,
-  ),
-  accent,
-  glyphLocale,
-  instantPages,
-  fluid,
-  themePack,
-  loadedFonts,
-);
+    loadedFonts,
+  );
+}
 
 /// 深色主题。
 ThemeData buildDarkTheme({
   AppAccent accent = AppAccent.mist,
   bool glassBlur = true,
+  bool floating = false,
   Locale? glyphLocale,
   bool instantPages = false,
   bool fluid = false,
   ThemePack? themePack,
   Map<String, String> loadedFonts = const {},
-}) => _build(
-  applyThemePackScheme(DshPalette.darkScheme(accent), themePack),
-  applyThemePackColors(DshColors.forAccent(Brightness.dark, accent), themePack, Brightness.dark),
-  applyThemePackSurfaces(
-    DshSurfaces.dark(accent, blurEnabled: glassBlur),
+}) {
+  final base = DshSurfaces.dark(accent, blurEnabled: glassBlur);
+  return _build(
+    applyThemePackScheme(DshPalette.darkScheme(accent), themePack),
+    applyThemePackColors(DshColors.forAccent(Brightness.dark, accent), themePack, Brightness.dark),
+    applyThemePackSurfaces(
+      floating ? base.forOverlay(Brightness.dark) : base,
+      themePack,
+      Brightness.dark,
+      blurEnabled: glassBlur && !floating,
+    ),
+    accent,
+    glyphLocale,
+    instantPages,
+    fluid,
     themePack,
-    Brightness.dark,
-    blurEnabled: glassBlur,
-  ),
-  accent,
-  glyphLocale,
-  instantPages,
-  fluid,
-  themePack,
-  loadedFonts,
-);
+    loadedFonts,
+  );
+}
 
 /// 边到边(edge-to-edge)的系统栏样式:状态栏、导航栏全透明,图标随明暗。
 ///

@@ -433,6 +433,13 @@ class McpProtocolTest {
         assertEquals("quiet", quiet.getString("reason"))
         assertFalse(quiet.has("cardId"))
 
+        val issue = "view.children[0].until：倒计时需要一个能识别的时间（如 2026-12-31T00:00:00+08:00）"
+        agent.showViewResult = AgentSayResult(false, "invalid", null, null, detail = issue)
+        val invalidView = toolCall("pet_show_view", JSONObject().put("source", card)).getJSONObject("structuredContent")
+        assertFalse(invalidView.getBoolean("displayed"))
+        assertEquals("invalid", invalidView.getString("reason"))
+        assertEquals(issue, invalidView.getString("detail"))
+
         agent.failShowView = true
         val failed = toolCall("pet_show_view", JSONObject().put("source", card))
         assertTrue(failed.getBoolean("isError"))

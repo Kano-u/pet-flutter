@@ -668,7 +668,7 @@ class L10n {
   String viewUiTenThousand(String value) => '$value万';
   String viewUiTextLimit(int first, int second) => '$first 个字符，超过上限 $second';
   String get viewUiTextTruncated => '已截断：文字过长';
-  String viewUiTimerDays(int count) => '{天}';
+  String viewUiTimerDays(int count) => '天';
   String get viewUiTimerDone => '时间到';
   String viewUiTimerLeft(int days, String rest) => '还有 $days 天 $rest';
   String get viewUiTimerLeftTitle => '倒计时';

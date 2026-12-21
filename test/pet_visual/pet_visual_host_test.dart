@@ -20,6 +20,19 @@ void main() {
     );
   }
 
+  Future<Object?> fromNativeWithReply(String method, Object? args) async {
+    final data = const StandardMethodCodec().encodeMethodCall(MethodCall(method, args));
+    Object? reply;
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+      petVisualChannelName,
+      data,
+      (data) {
+        if (data != null) reply = const StandardMethodCodec().decodeEnvelope(data);
+      },
+    );
+    return reply;
+  }
+
   Future<void> pumpHost(WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -66,8 +79,8 @@ void main() {
     expect(args['kind'], 'text');
     expect((args['w'] as num).toDouble(), greaterThan(28.0));
     expect((args['h'] as num).toDouble(), greaterThan(18.0));
-    expect(args['tailPx'], 7.0);
-    expect(args['shadePx'], 8.0);
+    expect(args['tailPx'], 9.0);
+    expect(args['shadePx'], 10.0);
 
     await fromNative('placement', {'id': 't1', 'tail': 'up', 'tailAt': 24.0});
     await tester.pump();
@@ -143,6 +156,83 @@ void main() {
     expect(args['id'], 'v2');
     expect(args['text'], contains('[dsh-ui reply]'));
     expect(args['text'], contains('方案 A'));
+  });
+
+  testWidgets('validate reports parse issues and accepts countdown forms', (tester) async {
+    await pumpHost(tester);
+    final ok = await fromNativeWithReply('validate', {
+      'source': jsonEncode({
+        'type': 'stack',
+        'children': [
+          {'type': 'countdown', 'label': '新年', 'until': '2027-01-01T00:00:00+08:00'},
+        ],
+      }),
+    });
+    expect(ok, isNull);
+
+    final durationOk = await fromNativeWithReply('validate', {
+      'source': jsonEncode({
+        'type': 'stack',
+        'children': [
+          {'type': 'countdown', 'label': '五分钟', 'seconds': 300},
+        ],
+      }),
+    });
+    expect(durationOk, isNull);
+
+    final bad = await fromNativeWithReply('validate', {
+      'source': jsonEncode({
+        'type': 'stack',
+        'children': [
+          {'type': 'countdown', 'label': '坏的', 'until': ' someday '},
+        ],
+      }),
+    });
+    expect(bad, isA<String>());
+    expect(bad as String, contains('view.children[0].until'));
+  });
+
+  testWidgets('tapping a text bubble dismisses it', (tester) async {
+    await pumpHost(tester);
+    await fromNative('show', {
+      'id': 't2',
+      'kind': 'text',
+      'text': '点我消失',
+      'interactive': false,
+      'maxWidth': 300.0,
+      'maxHeight': 400.0,
+    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('点我消失'));
+    await tester.pump();
+    final dismiss = calls.lastWhere((c) => c.method == 'dismiss');
+    expect((dismiss.arguments as Map)['id'], 't2');
+  });
+
+  testWidgets('visual card close button dismisses the popup', (tester) async {
+    await pumpHost(tester);
+    final card = jsonEncode({
+      'type': 'stack',
+      'title': '构建结果',
+      'children': [
+        {'type': 'text', 'text': '点右上角关闭'},
+      ],
+    });
+    await fromNative('show', {
+      'id': 'v4',
+      'kind': 'view',
+      'source': card,
+      'interactive': true,
+      'maxWidth': 340.0,
+      'maxHeight': 520.0,
+    });
+    await tester.pumpAndSettle();
+    final close = find.byKey(const ValueKey('pet-view-close'));
+    expect(close, findsOneWidget);
+    await tester.tap(close);
+    await tester.pump();
+    final dismiss = calls.lastWhere((c) => c.method == 'dismiss');
+    expect((dismiss.arguments as Map)['id'], 'v4');
   });
 
   testWidgets('invalid dsh-ui source falls back to a readable error card', (tester) async {

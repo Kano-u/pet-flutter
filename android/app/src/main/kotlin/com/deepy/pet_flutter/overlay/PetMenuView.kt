@@ -38,7 +38,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** The pet's long-press actions. */
-internal enum class PetMenuItem { SWITCH_PET, HIDE_HOUR, SETTINGS }
+internal enum class PetMenuItem { SWITCH_PET, HIDE_HOUR, SETTINGS, CLOSE_PET }
 
 /**
  * The long-press menu, taken from dsh-go's PetMenuView.kt: a fan of round buttons that blooms out
@@ -159,7 +159,18 @@ internal class PetMenuView(
         buttons.clear()
         fills.clear()
         if (g.list) placeList(g) else placeFan(g)
+        // The FloatingX system window wraps this view; its size must follow the wheel bounds.
+        requestLayout()
         wake()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val g = geometry
+        if (g == null) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        } else {
+            setMeasuredDimension(g.bounds.width.coerceAtLeast(1), g.bounds.height.coerceAtLeast(1))
+        }
     }
 
     private fun placeFan(g: PetWheelGeometry) {
@@ -507,7 +518,8 @@ internal class PetMenuView(
         ring.alpha = a
         canvas.drawCircle(x, y, r - hairline / 2, ring)
         rows[i].item?.let {
-            icons.draw(canvas, it, x, y, 23f * d * scale, blend(palette.accent, palette.onAccent, picked), a,
+            val base = if (it == PetMenuItem.CLOSE_PET) palette.danger else palette.accent
+            icons.draw(canvas, it, x, y, 23f * d * scale, blend(base, palette.onAccent, picked), a,
                 mirror = it == PetMenuItem.HIDE_HOUR && g.direction > 0)
         }
         if (isCommitted && ct > 0f) {
@@ -598,6 +610,11 @@ private class PetWheelIcons {
                 moveTo(4f, 16f); lineTo(5.4f, 16f); moveTo(10.6f, 16f); lineTo(20f, 16f)
                 addCircle(14f, 8f, 2.6f, Path.Direction.CW)
                 addCircle(8f, 16f, 2.6f, Path.Direction.CW)
+            }
+            PetMenuItem.CLOSE_PET -> {
+                // A cross: close the floating pet.
+                moveTo(6f, 6f); lineTo(18f, 18f)
+                moveTo(18f, 6f); lineTo(6f, 18f)
             }
         }
     }

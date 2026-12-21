@@ -37,6 +37,8 @@ data class AgentSayResult(
     val visibilityReason: String?,
     val expiresInMs: Long?,
     val cardId: String? = null,
+    /** Why a view was refused (e.g. the parser's issue when reason is "invalid"). */
+    val detail: String? = null,
 )
 
 data class AgentWaitResult(
@@ -70,8 +72,21 @@ class PetAgentControl(
     override fun say(text: String, ttlSeconds: Int): AgentSayResult =
         onMain { engine.sayAgent(text, ttlSeconds) }
 
-    override fun showView(source: String, ttlSeconds: Int): AgentSayResult =
-        onMain { engine.showView(source, ttlSeconds) }
+    override fun showView(source: String, ttlSeconds: Int): AgentSayResult {
+        // Parse once in the real (Dart) renderer before claiming success: an
+        // unreadable card must not come back as displayed=true with no effect.
+        val problem = engine.validateViewSource(source)
+        if (problem != null) {
+            return AgentSayResult(
+                displayed = false,
+                reason = "invalid",
+                visibilityReason = null,
+                expiresInMs = null,
+                detail = problem,
+            )
+        }
+        return onMain { engine.showView(source, ttlSeconds) }
+    }
 
     /** Blocks the calling HTTP worker, never the main thread. */
     override fun waitReply(cardId: String?, timeoutSeconds: Int): AgentWaitResult =

@@ -48,8 +48,13 @@ class McpProtocol(
                 "common children: text (Markdown), metric, compare, steps, callout, chart " +
                 "(bar/hbar/line/area/donut/scatter/radar/gauge/heatmap/gantt/funnel/waterfall/boxplot/candlestick), " +
                 "options, confirm, quiz, timer/countdown, checklist, plot, and v2 inputs/formulas. " +
+                "Timer/countdown: {\"type\":\"timer\",\"label\":\"…\",\"seconds\":300} counts down and starts on tap; " +
+                "{\"type\":\"countdown\",\"label\":\"…\",\"until\":\"2027-01-01T00:00:00+08:00\"} counts to a moment " +
+                "(ISO 8601 with timezone desired) and {\"type\":\"countdown\",\"seconds\":300} is also accepted. " +
                 "Put an options/confirm card last; the user's answer comes back as text starting with " +
                 "\"[dsh-ui reply]\" and can be collected with pet_wait_reply. " +
+                "If the view cannot be parsed the call returns displayed=false with reason \"invalid\" and detail " +
+                "naming the bad field: fix it and call pet_show_view again. " +
                 "Not supported: dsh-app HTML mini apps, fullscreen zoom, saving/sharing card images, plugin genui views."
 
         private const val INSTRUCTIONS =
@@ -383,6 +388,7 @@ class McpProtocol(
         val out = JSONObject().put("displayed", result.displayed)
         if (result.reason != null) out.put("reason", result.reason)
         if (result.visibilityReason != null) out.put("visibilityReason", result.visibilityReason)
+        if (result.detail != null) out.put("detail", result.detail)
         if (result.cardId != null) out.put("cardId", result.cardId)
         if (result.displayed) out.put("expiresInMs", result.expiresInMs ?: JSONObject.NULL)
         return out

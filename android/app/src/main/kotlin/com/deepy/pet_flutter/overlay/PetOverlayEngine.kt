@@ -6,18 +6,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.deepy.pet_flutter.MainActivity
@@ -43,16 +41,14 @@ import com.deepy.pet_flutter.pet.Tail
 import com.deepy.pet_flutter.pet.TuckRules
 import com.deepy.pet_flutter.pet.Visibility
 import com.deepy.pet_flutter.pet.WindowPos
+import com.petterp.floatingx.core.FxControl
+import com.petterp.floatingx.core.config.FxContent
+import com.petterp.floatingx.core.gesture.FxDrag
+import com.petterp.floatingx.core.gesture.FxGesture
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
-
-/** Window type used by every overlay surface; API 26+ uses the typed overlay window. */
-@Suppress("DEPRECATION")
-private fun overlayType(): Int =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-    else WindowManager.LayoutParams.TYPE_PHONE
 
 /**
  * Owns the floating pet: loads the pack, drives the visibility rules, draws frames,
@@ -96,7 +92,11 @@ class PetOverlayEngine(private val context: Context) {
     private var packFailed = false
 
     private var petView: PetView? = null
-    private var petParams: WindowManager.LayoutParams? = null
+    private var petControl: FxControl? = null
+    private var petFeature: FxWindowPropsFeature? = null
+    /** Last window position handed to FloatingX; used to skip repeated moveTo calls. */
+    private var petWindowX = 0
+    private var petWindowY = 0
     private var rest = WindowPos(0, 0)
     /** Desired dim state from the latest display decision. */
     private var dimmed = false
@@ -133,8 +133,9 @@ class PetOverlayEngine(private val context: Context) {
     private var dragAllowLeft = 0
     private var dragAllowRight = 0
     private var dismissTarget: PetDismissTargetView? = null
-    private var dismissParams: WindowManager.LayoutParams? = null
+    private var dismissControl: FxControl? = null
     private var targetCenter = WindowPos(0, 0)
+    @Volatile
     private var visualHost: PetVisualHost? = null
     private val replies = VisualReplies()
     private var bubbleId: String? = null
@@ -160,11 +161,19 @@ class PetOverlayEngine(private val context: Context) {
         }
 
         override fun onVisualFocus(id: String?, focused: Boolean) {}
+
+        override fun onVisualDismiss(id: String) {
+            if (id != bubbleId) return
+            clearBubble("dismissed")
+            runtime?.dismissBubble()
+            evaluate()
+        }
     }
 
     private var menuView: PetMenuView? = null
-    private var menuParams: WindowManager.LayoutParams? = null
+    private var menuControl: FxControl? = null
     private var closingMenu: PetMenuView? = null
+    private var closingMenuControl: FxControl? = null
     private var menuWait: Runnable? = null
     private var dragHintShown = false
 
@@ -293,8 +302,7 @@ class PetOverlayEngine(private val context: Context) {
         }
         val l = loaded
         val v = petView
-        val p = petParams
-        if (l != null && v != null && p != null) {
+        if (l != null && v != null) {
             rest = if (tucked) tuckedRest(dock, area) else dockedRest(dock, area, l)
             applyRest()
             bubbleId?.let { if (bubbleMeasured != null) placeBubble(it) }
@@ -376,6 +384,12 @@ class PetOverlayEngine(private val context: Context) {
         return AgentSayResult(true, null, null, slot?.remaining(now), cardId = slot?.id)
     }
 
+    /**
+     * Asks the overlay renderer to parse [source] before showing it. May be called
+     * from an MCP worker thread; null when the renderer is unavailable/not ready.
+     */
+    fun validateViewSource(source: String): String? = visualHost?.validate(source)
+
     /** Blocks the MCP worker (never the main thread) until the user answers or the card goes. */
     fun waitReply(cardId: String?, timeoutSeconds: Int): AgentWaitResult {
         val outcome = replies.wait(cardId, timeoutSeconds.coerceIn(0, 60) * 1000L)
@@ -449,8 +463,9 @@ class PetOverlayEngine(private val context: Context) {
         }
         detachVisuals()
         replies.cancelActive()
-        visualHost?.destroy()
-        visualHost = null
+        // Keep the prewarmed Flutter engine (and its Dart parser) alive across pack
+        // changes; just drop whatever bubble was on screen.
+        visualHost?.clear()
         bubbleId = null
         bubbleText = null
         bubbleSource = null
@@ -611,12 +626,27 @@ class PetOverlayEngine(private val context: Context) {
         }
     }
 
+    // ---- FloatingX window placement --------------------------------------------------------------
+
+    /** Places (or moves) the pet's FloatingX window so the rest origin stays put across frame sizes. */
+    private fun placePet(force: Boolean = false) {
+        val c = petControl ?: return
+        val v = petView ?: return
+        val at = PetFrames.windowAt(rest, v.frame)
+        placePetAt(c, at, force)
+    }
+
+    private fun placePetAt(c: FxControl, at: WindowPos, force: Boolean = false) {
+        if (!force && at.x == petWindowX && at.y == petWindowY) return
+        petWindowX = at.x
+        petWindowY = at.y
+        runCatching { c.moveTo(at.x.toFloat(), at.y.toFloat(), false) }
+    }
+
     /** Keeps the window big enough for the current picture while the rest origin stays put. */
     private fun fitFrame() {
         val v = petView ?: return
-        val p = petParams ?: return
         val l = loaded ?: return
-        val old = v.frame
         val next = l.frames.frameFor(v.shown, dragging, v.fadingFrom)
         if (!v.setFrame(next)) return
         if (dragging) {
@@ -624,11 +654,8 @@ class PetOverlayEngine(private val context: Context) {
             applyDrag(dragDx, dragDy)
             return
         }
-        val at = PetFrames.restOf(WindowPos(p.x, p.y), old)
-        rest = at
-        p.x = at.x + next.left
-        p.y = at.y + next.top
-        runCatching { wm.updateViewLayout(v, p) }
+        // rest stays where it is: the window grows around the body, never moving the pet on screen.
+        placePet()
         bubbleId?.let { if (bubbleMeasured != null) placeBubble(it) }
     }
 
@@ -643,29 +670,29 @@ class PetOverlayEngine(private val context: Context) {
         dimmed = false
         cancelDimAnim()
         prepareEntrance(v)
-        val p = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            setCanPlayMoveAnimation(false)
-        }
         val area = safeArea()
         val home = dockedRest(dock, area, l)
         rest = home
         v.setFrame(l.frames.rest)
-        p.x = rest.x + v.frame.left
-        p.y = rest.y + v.frame.top
-        ensureDismissTarget()
-        val added = runCatching { wm.addView(v, p) }.isSuccess
-        if (!added) {
-            // A failed overlay add must not leave a hidden target window or spin forever.
+
+        // Hand the window lifecycle to FloatingX: SystemHost owns add/remove/move, and the
+        // props feature keeps the rest origin stable when the pet's frame size changes.
+        val props = FxWindowPropsFeature().apply {
+            touchable = true
+            focusable = false
+            alpha = 1f
+        }
+        props.onSizeChanged = { placePet(force = true) }
+        val control = installSystemWindow(
+            FX_TAG_PET,
+            context,
+            FxContent.view(v),
+            props,
+            passiveSystemGesture(),
+        )
+        if (control == null || !props.attached) {
+            runCatching { control?.cancel() }
+            props.onSizeChanged = null
             hostFailed = true
             disposeDismissTarget()
             entranceView = null
@@ -675,8 +702,15 @@ class PetOverlayEngine(private val context: Context) {
             reevaluate = true
             return
         }
+        props.apply()
         petView = v
-        petParams = p
+        petControl = control
+        petFeature = props
+        petWindowX = home.x + v.frame.left
+        petWindowY = home.y + v.frame.top
+        runCatching { control.moveTo(petWindowX.toFloat(), petWindowY.toFloat(), false) }
+        runCatching { control.show() }
+        ensureDismissTarget()
         entranceView = v
         entrancePending = true
         tucked = false
@@ -706,16 +740,21 @@ class PetOverlayEngine(private val context: Context) {
             disposeDismissTarget()
             clearBubble()
             val v = petView
+            val c = petControl
+            val f = petFeature
             petView = null
-            petParams = null
+            petControl = null
+            petFeature = null
+            petWindowX = 0
+            petWindowY = 0
             entranceView = null
             entrancePending = false
             cancelEntranceAnim()
             cancelDimAnim()
-            v?.let {
-                it.animate().cancel()
-                runCatching { wm.removeView(it) }
-            }
+            f?.onSizeChanged = null
+            f?.onAttachState = null
+            v?.animate()?.cancel()
+            runCatching { c?.cancel() }
             tucked = false
             peeking = false
             dimmed = false
@@ -974,11 +1013,7 @@ class PetOverlayEngine(private val context: Context) {
     }
 
     private fun applyRest() {
-        val v = petView ?: return
-        val p = petParams ?: return
-        p.x = rest.x + v.frame.left
-        p.y = rest.y + v.frame.top
-        runCatching { wm.updateViewLayout(v, p) }
+        placePet()
     }
 
     private fun animateRest(
@@ -988,8 +1023,8 @@ class PetOverlayEngine(private val context: Context) {
     ) {
         cancelMove()
         val v = petView
-        val p = petParams
-        if (v == null || p == null) {
+        val c = petControl
+        if (v == null || c == null) {
             rest = target
             onEnd?.invoke()
             return
@@ -1010,9 +1045,10 @@ class PetOverlayEngine(private val context: Context) {
                     from.x + ((target.x - from.x) * f).roundToInt(),
                     from.y + ((target.y - from.y) * f).roundToInt(),
                 )
-                p.x = rest.x + v.frame.left
-                p.y = rest.y + v.frame.top
-                runCatching { wm.updateViewLayout(v, p) }
+                placePetAt(
+                    c,
+                    WindowPos(rest.x + v.frame.left, rest.y + v.frame.top),
+                )
             }
             addListener(object : Animator.AnimatorListener {
                 override fun onAnimationStart(animation: Animator) {}
@@ -1077,7 +1113,7 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun startRoam() {
         val l = loaded ?: return
-        if (petView == null || petParams == null) return
+        if (petView == null || petControl == null) return
         val anim = roamAnimation() ?: return
         val area = safeArea()
         val margin = marginPx() + hugPx()
@@ -1183,12 +1219,14 @@ class PetOverlayEngine(private val context: Context) {
         val host = visualHost ?: return
         val m = bubbleMeasured ?: return
         val l = loaded ?: return
-        val pet = petView ?: return
+        petView ?: return
         val area = safeArea()
         val margin = marginPx()
         val gap = (4f * density).toInt()
         val body = l.frames.body.at(rest)
-        val art = l.frames.art(pet.shown).at(rest)
+        // 气泡/卡片始终以静止的身体框为锚点；动画画格（如 idle-spout 冒水向上伸出的画格）会改变
+        // art 的上沿，若跟随它定位，动画一播放卡片就上移、结束后又落回。这里只用稳定的 body。
+        val art = body
         val bw = (m.w * density).roundToInt().coerceAtLeast(1)
         val bh = (m.h * density).roundToInt().coerceAtLeast(1)
         if (bubbleKind == "text") {
@@ -1234,6 +1272,7 @@ class PetOverlayEngine(private val context: Context) {
         PetMenuItem.SWITCH_PET,
         PetMenuItem.HIDE_HOUR,
         PetMenuItem.SETTINGS,
+        PetMenuItem.CLOSE_PET,
     )
 
     private fun menuLabel(item: PetMenuItem): String = context.getString(
@@ -1241,6 +1280,7 @@ class PetOverlayEngine(private val context: Context) {
             PetMenuItem.SWITCH_PET -> R.string.menu_change_pet
             PetMenuItem.HIDE_HOUR -> R.string.menu_hide_hour
             PetMenuItem.SETTINGS -> R.string.menu_settings
+            PetMenuItem.CLOSE_PET -> R.string.menu_close_pet
         },
     )
 
@@ -1249,6 +1289,7 @@ class PetOverlayEngine(private val context: Context) {
             PetMenuItem.SWITCH_PET -> R.string.menu_change_pet_short
             PetMenuItem.HIDE_HOUR -> R.string.menu_hide_hour_short
             PetMenuItem.SETTINGS -> R.string.menu_settings_short
+            PetMenuItem.CLOSE_PET -> R.string.menu_close_pet_short
         },
     )
 
@@ -1275,42 +1316,47 @@ class PetOverlayEngine(private val context: Context) {
             }
         }
         val view = PetMenuView(context, rows, onOutside = { if (started) dismissMenu(animated = true) }, motion = ::animationsOn)
-        val p = WindowManager.LayoutParams(
-            0,
-            0,
-            overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        ).apply { gravity = Gravity.TOP or Gravity.START; setCanPlayMoveAnimation(false) }
-        if (!placeMenu(view, p)) return
-        if (runCatching { wm.addView(view, p) }.isFailure) return
+        val g = menuGeometry(view) ?: return
+        view.place(g)
+        val props = FxWindowPropsFeature().apply {
+            touchable = true
+            focusable = false
+            alpha = 1f
+            onOutsideTouch = { if (started) dismissMenu(animated = true) }
+        }
+        val extraFlags = WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        val control = installSystemWindow(
+            FX_TAG_MENU,
+            context,
+            FxContent.view(view),
+            props,
+            passiveSystemGesture(),
+            extraFlags = extraFlags,
+        )
+        if (control == null || !props.attached) {
+            runCatching { control?.cancel() }
+            return
+        }
+        props.apply()
         menuView = view
-        menuParams = p
+        menuControl = control
+        runCatching { control.moveTo(g.bounds.left.toFloat(), g.bounds.top.toFloat(), false) }
+        runCatching { control.show() }
         if (rawX != null && rawY != null) view.beginPointer(rawX, rawY)
         scheduleMenuTimeout()
         evaluate()
     }
 
-    private fun placeMenu(view: PetMenuView, params: WindowManager.LayoutParams): Boolean {
-        val l = loaded ?: return false
+    private fun menuGeometry(view: PetMenuView): PetWheelGeometry? {
+        val l = loaded ?: return null
         val area = safeArea()
         val body = l.frames.body.at(rest)
-        val g = PetWheelGeometry.fit(
+        return PetWheelGeometry.fit(
             view.rowCount.coerceAtLeast(1),
             dock.side, body.centerX.toFloat(), body.centerY.toFloat(), area, density,
             context.resources.configuration.fontScale,
             view.labelWidth(),
         )
-        view.place(g)
-        params.width = g.bounds.width
-        params.height = g.bounds.height
-        params.x = g.bounds.left
-        params.y = g.bounds.top
-        return true
     }
 
     private fun scheduleMenuTimeout() {
@@ -1325,20 +1371,26 @@ class PetOverlayEngine(private val context: Context) {
         menuWait = null
         closingMenu?.let { v ->
             closingMenu = null
-            runCatching { wm.removeView(v) }
+            closingMenuControl?.let { runCatching { it.cancel() } }
+            closingMenuControl = null
         }
         val v = menuView
+        val c = menuControl
         menuView = null
-        menuParams = null
+        menuControl = null
         if (v != null) {
             if (recheck && started && animated && animationsOn()) {
                 closingMenu = v
+                closingMenuControl = c
                 v.close {
-                    if (closingMenu === v) closingMenu = null
-                    runCatching { wm.removeView(v) }
+                    if (closingMenu === v) {
+                        closingMenu = null
+                        closingMenuControl = null
+                    }
+                    runCatching { c?.cancel() }
                 }
             } else {
-                runCatching { wm.removeView(v) }
+                runCatching { c?.cancel() }
             }
         }
         if (recheck && started) evaluate()
@@ -1366,7 +1418,21 @@ class PetOverlayEngine(private val context: Context) {
                 detachVisuals()
                 evaluate()
             }
+            PetMenuItem.CLOSE_PET -> {
+                dismissMenu(false, animated = true)
+                closePet()
+            }
         }
+    }
+
+    /** The fan's 「关闭」 key: turn the floating pet off and stop its foreground service/MCP. */
+    private fun closePet() {
+        prefs.packId = "none"
+        prefs.unhide()
+        runtime?.reset()
+        detachVisuals()
+        evaluate()
+        PetOverlayService.stop(context)
     }
 
     private fun openSettings(scrollTo: String) {
@@ -1492,17 +1558,13 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun applyDrag(dx: Int, dy: Int) {
         val v = petView ?: return
-        val p = petParams ?: return
+        val c = petControl ?: return
         val area = dragArea ?: safeArea()
         val at = EdgeSnap.carry(dragRestStart, dx, dy, v.frame, area, dragAllowLeft, dragAllowRight)
-        if (p.x != at.x || p.y != at.y) {
-            p.x = at.x
-            p.y = at.y
-            runCatching { wm.updateViewLayout(v, p) }
-        }
-        dragAllowLeft = minOf(dragAllowLeft, maxOf(0, area.left - p.x))
-        dragAllowRight = minOf(dragAllowRight, maxOf(0, p.x + v.frame.width - (area.screenW - area.right)))
-        rest = PetFrames.restOf(WindowPos(p.x, p.y), v.frame)
+        placePetAt(c, at)
+        dragAllowLeft = minOf(dragAllowLeft, maxOf(0, area.left - at.x))
+        dragAllowRight = minOf(dragAllowRight, maxOf(0, at.x + v.frame.width - (area.screenW - area.right)))
+        rest = PetFrames.restOf(at, v.frame)
         val requested = WindowPos(dragRestStart.x + dx, dragRestStart.y + dy)
         dropRest = EdgeSnap.clampDrag(requested.x, requested.y, v.pixelWidth, v.pixelHeight, area)
         val radius = (TARGET_DP * density).toInt()
@@ -1608,7 +1670,7 @@ class PetOverlayEngine(private val context: Context) {
         evaluate()
     }
 
-    /** Adds the 「×」 window once, hidden; showing it while dragging must not cost a window transaction. */
+    /** Installs the 「×」 window once through FloatingX, hidden; showing it while dragging is just show(). */
     private fun ensureDismissTarget() {
         if (dismissTarget != null) return
         val area = safeArea()
@@ -1616,34 +1678,38 @@ class PetOverlayEngine(private val context: Context) {
         val gap = (TARGET_GAP_DP * density).toInt()
         val center = EdgeSnap.dismissCenter(area, size, gap)
         targetCenter = center
-        val view = PetDismissTargetView(context)
-        val p = WindowManager.LayoutParams(
-            size,
-            size,
-            overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            setCanPlayMoveAnimation(false)
-            x = center.x - size / 2
-            y = center.y - size / 2
+        val view = PetDismissTargetView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(size, size)
+            alpha = 0f
         }
-        view.visibility = View.GONE
-        view.alpha = 0f
-        if (runCatching { wm.addView(view, p) }.isFailure) return
+        val props = FxWindowPropsFeature().apply {
+            touchable = false
+            focusable = false
+            alpha = 1f
+        }
+        val control = installSystemWindow(
+            FX_TAG_DISMISS,
+            context,
+            FxContent.view(view),
+            props,
+            FxGesture.DisplayOnly,
+        )
+        if (control == null || !props.attached) {
+            runCatching { control?.cancel() }
+            return
+        }
+        props.apply()
         dismissTarget = view
-        dismissParams = p
+        dismissControl = control
+        runCatching {
+            control.moveTo((center.x - size / 2).toFloat(), (center.y - size / 2).toFloat(), false)
+        }
     }
 
     private fun showDismissTarget() {
         ensureDismissTarget()
         val view = dismissTarget ?: return
-        val p = dismissParams ?: return
+        val control = dismissControl ?: return
         val area = safeArea()
         val size = (TARGET_DP * 1.2f * density).roundToInt()
         val gap = (TARGET_GAP_DP * density).toInt()
@@ -1651,14 +1717,10 @@ class PetOverlayEngine(private val context: Context) {
         targetCenter = center
         val nx = center.x - size / 2
         val ny = center.y - size / 2
-        if (p.x != nx || p.y != ny) {
-            p.x = nx
-            p.y = ny
-            runCatching { wm.updateViewLayout(view, p) }
-        }
+        runCatching { control.moveTo(nx.toFloat(), ny.toFloat(), false) }
+        if (!control.isShowing) runCatching { control.show() }
         view.animate().cancel()
         view.armed = false
-        view.visibility = View.VISIBLE
         if (animationsOn()) {
             view.alpha = 0f
             view.scaleX = Motion.TARGET_START_SCALE
@@ -1681,21 +1743,19 @@ class PetOverlayEngine(private val context: Context) {
         dismissTarget?.let {
             it.animate().cancel()
             it.armed = false
-            it.visibility = View.GONE
             it.alpha = 0f
             it.scaleX = 1f
             it.scaleY = 1f
         }
-
+        runCatching { dismissControl?.hide() }
     }
 
     private fun disposeDismissTarget() {
-        dismissTarget?.let {
-            it.animate().cancel()
-            runCatching { wm.removeView(it) }
-        }
+        dismissTarget?.let { it.animate().cancel() }
+        val c = dismissControl
         dismissTarget = null
-        dismissParams = null
+        dismissControl = null
+        runCatching { c?.cancel() }
         dropAim.clear()
     }
 

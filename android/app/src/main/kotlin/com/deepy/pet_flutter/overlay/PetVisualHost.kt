@@ -2,13 +2,11 @@ package com.deepy.pet_flutter.overlay
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.PixelFormat
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
-import android.view.View
-import android.view.WindowManager
+import android.widget.FrameLayout
+import com.petterp.floatingx.core.FxControl
+import com.petterp.floatingx.core.config.FxContent
 import io.flutter.FlutterInjector
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.android.TransparencyMode
@@ -17,13 +15,17 @@ import io.flutter.embedding.engine.FlutterEngineGroup
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 /**
  * 桌宠消息悬浮窗宿主：一个独立 FlutterEngine 跑 Dart 的 `overlayMain`，
  * 用可调大小的透明 FlutterView 窗口渲染纯文字气泡与 dsh-ui 卡片。
- * 位置、可见性、TTL 和触摸规则由 [PetOverlayEngine] 决定，这里只负责
- * 窗口管理与 Dart↔原生的通道。
+ * 窗口由 FloatingX 的 SystemHost 承载；位置、可见性、TTL 和触摸规则仍由
+ * [PetOverlayEngine] 决定，这里只负责窗口内容尺寸、透明度/焦点属性与通道。
  */
 internal class PetVisualHost(
     private val context: Context,
@@ -34,6 +36,7 @@ internal class PetVisualHost(
         fun onVisualSize(id: String, kind: String, w: Float, h: Float, tailPx: Float, shadePx: Float)
         fun onVisualReply(id: String, text: String)
         fun onVisualFocus(id: String?, focused: Boolean)
+        fun onVisualDismiss(id: String)
     }
 
     data class ShowRequest(
@@ -47,25 +50,35 @@ internal class PetVisualHost(
     )
 
     private val main = Handler(Looper.getMainLooper())
-    private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = context.resources.displayMetrics.density
     private var engine: FlutterEngine? = null
     private var view: FlutterView? = null
-    private var params: WindowManager.LayoutParams? = null
+    private var control: FxControl? = null
+    private var props: FxWindowPropsFeature? = null
+    @Volatile
     private var channel: MethodChannel? = null
-    private var attached = false
     private var currentId: String? = null
     private var currentKind: String? = null
     private var currentInteractive = false
     private var focusRequested = false
     private var pendingShow: ShowRequest? = null
 
+    /** Position/size the native side wants; revealed after FlutterView finishes laying out at a new size. */
+    private var targetX = WARMUP_X
+    private var targetY = WARMUP_Y
+    private var lastX = WARMUP_X
+    private var lastY = WARMUP_Y
+    private var revealPending = false
+
     val isReady: Boolean get() = ready
+    @Volatile
     private var ready = false
 
-    /** Starts the secondary engine and an invisible 1×1 window so the first message is fast. */
+    /** Starts the secondary engine and an invisible 1×1 FloatingX window so the first message is fast. */
     fun start() {
         if (engine != null) return
+        var newEngine: FlutterEngine? = null
+        var newView: FlutterView? = null
         try {
             val loader = FlutterInjector.instance().flutterLoader()
             loader.startInitialization(context.applicationContext)
@@ -78,33 +91,120 @@ internal class PetVisualHost(
                 .setAutomaticallyRegisterPlugins(true)
             val group = FlutterEngineGroup(context)
             val engine = group.createAndRunEngine(options)
+            newEngine = engine
             val view = FlutterView(context, TransparencyMode.transparent).apply {
                 setBackgroundColor(Color.TRANSPARENT)
                 isFocusable = true
                 isFocusableInTouchMode = true
+                layoutParams = FrameLayout.LayoutParams(1, 1)
             }
+            newView = view
             view.attachToFlutterEngine(engine)
             val channel = MethodChannel(engine.dartExecutor.binaryMessenger, CHANNEL)
             channel.setMethodCallHandler { call, result -> onDartCall(call, result) }
-            val p = baseParams(1, 1).apply { alpha = 0f }
-            attachWindow(view, p, WARMUP_X, WARMUP_Y, 1, 1)
+
+            val feature = FxWindowPropsFeature().apply {
+                alpha = 0f
+                touchable = false
+                focusable = false
+            }
+            feature.onSizeChanged = { onContentLaidOut() }
+            val ctrl = installSystemWindow(
+                FX_TAG_BUBBLE,
+                context,
+                FxContent.view(view),
+                feature,
+                passiveSystemGesture(),
+            )
+            if (ctrl == null || !feature.attached) {
+                runCatching { ctrl?.cancel() }
+                feature.onSizeChanged = null
+                throw IllegalStateException("overlay bubble window add failed")
+            }
+            feature.apply()
             this.engine = engine
             this.view = view
             this.channel = channel
-            this.params = p
+            this.props = feature
+            this.control = ctrl
+            targetX = WARMUP_X
+            targetY = WARMUP_Y
+            lastX = WARMUP_X
+            lastY = WARMUP_Y
+            runCatching { ctrl.moveTo(WARMUP_X.toFloat(), WARMUP_Y.toFloat(), false) }
+            runCatching { ctrl.show() }
         } catch (e: Throwable) {
-            runCatching { engine?.destroy() }
+            runCatching { newView?.detachFromFlutterEngine() }
+            runCatching { newEngine?.destroy() }
             engine = null
             view = null
             channel = null
-            params = null
+            control = null
+            props = null
             ready = false
             android.util.Log.w("PetVisual", "overlay FlutterEngine unavailable", e)
         }
     }
 
+    /**
+     * Asks the Dart renderer (the real parser) whether [source] is a drawable view.
+     * Returns null when it parses (or when the engine is not ready yet: the caller
+     * stays optimistic) or the issue text ("path：message") when it does not.
+     *
+     * Safe to call from an MCP worker thread: the reply is delivered on the platform
+     * thread and the caller waits here, never blocking the main thread.
+     */
+    fun validate(source: String, timeoutMs: Long = 1_500L): String? {
+        if (!ready) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        val latch = CountDownLatch(1)
+        val problem = AtomicReference<String?>()
+        val failed = AtomicBoolean(false)
+        // Start the channel call on the main thread (Flutter's platform messenger expects it)
+        // and wait here on the caller's worker thread; the reply comes back on main too.
+        val posted = main.post {
+            val ch = channel
+            if (ch == null) {
+                latch.countDown()
+                return@post
+            }
+            try {
+                ch.invokeMethod(
+                    "validate",
+                    mapOf("source" to source),
+                    object : MethodChannel.Result {
+                        override fun success(result: Any?) {
+                            problem.set(result as? String)
+                            latch.countDown()
+                        }
+
+                        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                            failed.set(true)
+                            latch.countDown()
+                        }
+
+                        override fun notImplemented() {
+                            failed.set(true)
+                            latch.countDown()
+                        }
+                    },
+                )
+            } catch (_: Throwable) {
+                failed.set(true)
+                latch.countDown()
+            }
+        }
+        if (!posted) return null
+        if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            android.util.Log.w("PetVisual", "validate timed out after ${timeoutMs}ms")
+            return null
+        }
+        return if (failed.get()) null else problem.get()
+    }
+
     fun show(req: ShowRequest) {
         if (engine == null) start()
+        if (control == null) return
         if (!ready) {
             pendingShow = req
             return
@@ -113,10 +213,15 @@ internal class PetVisualHost(
         currentKind = req.kind
         currentInteractive = req.interactive
         focusRequested = false
+        revealPending = false
         // Measure in a loose, invisible window first: the Dart host reports the natural size.
         val initW = (req.maxWidthDp * density).roundToInt().coerceAtLeast(1)
         val initH = (req.maxHeightDp * density).roundToInt().coerceAtLeast(1)
-        updateWindow(0, 0, initW, initH, alpha = 0f, touchable = false, focusable = false)
+        targetX = 0
+        targetY = 0
+        applyWindow(alpha = 0f, touchable = false, focusable = false)
+        moveToTarget(force = true)
+        setContentSize(initW, initH, reveal = false)
         invoke(
             "show",
             mapOf(
@@ -133,8 +238,11 @@ internal class PetVisualHost(
 
     fun place(id: String, x: Int, y: Int, width: Int, height: Int, tail: String? = null, tailAtPx: Int = 0) {
         if (id != currentId) return
-        val touchable = currentKind == "view"
-        updateWindow(x, y, width, height, alpha = 1f, touchable = touchable, focusable = touchable && focusRequested)
+        targetX = x
+        targetY = y
+        // Plain speech bubbles take touches too (tap to dismiss): besides being nicer,
+        // some ROMs dim non-touchable overlay windows, which made the bubble see-through.
+        setContentSize(width.coerceAtLeast(1), height.coerceAtLeast(1), reveal = true)
         if (currentKind == "text") {
             invoke("placement", mapOf("id" to id, "tail" to (tail ?: "down"), "tailAt" to (tailAtPx / density.toDouble())))
         }
@@ -143,52 +251,51 @@ internal class PetVisualHost(
     /** Updates only flags (focus / IME) without touching geometry. */
     fun setFocusable(id: String?, focused: Boolean) {
         if (id != null && id != currentId) return
+        if (currentId == null) return
         focusRequested = focused
-        val p = params ?: return
-        val touchable = currentKind == "view"
-        val next = flagsFor(touchable = touchable, focusable = focused)
-        if (p.flags != next) {
-            p.flags = next
-            p.softInputMode = if (focused) {
-                WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-            } else {
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
-            }
-            runCatching { wm.updateViewLayout(view ?: return, p) }
-            if (focused) {
-                view?.requestFocus()
-            } else {
-                view?.clearFocus()
-            }
-        }
+        val allow = currentKind == "view" && focused && !revealPending
+        val f = props ?: return
+        if (f.focusable == allow) return
+        f.focusable = allow
+        f.softInputMode = if (allow) FX_SOFT_INPUT_FOCUSED else FX_SOFT_INPUT_NONE
+        f.apply()
+        if (allow) view?.requestFocus() else view?.clearFocus()
     }
 
     fun clear(id: String? = null) {
         if (id != null && id != currentId) return
-        val had = currentId != null
         pendingShow = null
         currentId = null
         currentKind = null
         currentInteractive = false
         focusRequested = false
+        revealPending = false
         invoke("clear", if (id != null) mapOf("id" to id) else null)
-        if (had) updateWindow(WARMUP_X, WARMUP_Y, 1, 1, alpha = 0f, touchable = false, focusable = false)
+        targetX = WARMUP_X
+        targetY = WARMUP_Y
+        applyWindow(alpha = 0f, touchable = false, focusable = false)
+        moveToTarget(force = true)
+        setContentSize(1, 1, reveal = false)
+        view?.clearFocus()
     }
 
     fun destroy() {
         main.removeCallbacksAndMessages(null)
         currentId = null
         pendingShow = null
+        revealPending = false
         channel?.setMethodCallHandler(null)
         channel = null
+        val c = control
+        val f = props
         val v = view
+        control = null
+        props = null
         view = null
-        params = null
-        if (v != null) {
-            runCatching { v.detachFromFlutterEngine() }
-            if (attached) runCatching { wm.removeView(v) }
-        }
-        attached = false
+        f?.onSizeChanged = null
+        f?.onAttachState = null
+        runCatching { c?.cancel() }
+        if (v != null) runCatching { v.detachFromFlutterEngine() }
         engine?.let { runCatching { it.destroy() } }
         engine = null
         ready = false
@@ -198,6 +305,9 @@ internal class PetVisualHost(
         when (call.method) {
             "ready" -> {
                 ready = true
+                // 独立引擎没有 Activity 生命周期：默认停在 detached，SchedulerBinding.framesEnabled=false，
+                // 后台时点击选项/回复后的 setState 不会出帧，界面要等下一次原生重排才刷新。告诉它已恢复。
+                engine?.lifecycleChannel?.appIsResumed()
                 listener.onVisualReady()
                 pendingShow?.let {
                     pendingShow = null
@@ -229,6 +339,11 @@ internal class PetVisualHost(
                 setFocusable(id, focused)
                 result.success(null)
             }
+            "dismiss" -> {
+                val id = call.argument<String>("id")
+                if (id != null && id == currentId) listener.onVisualDismiss(id)
+                result.success(true)
+            }
             else -> result.notImplemented()
         }
     }
@@ -241,60 +356,75 @@ internal class PetVisualHost(
         }
     }
 
-    private fun attachWindow(v: FlutterView, p: WindowManager.LayoutParams, x: Int, y: Int, w: Int, h: Int) {
-        p.x = x
-        p.y = y
-        p.width = w
-        p.height = h
-        val failure = runCatching { wm.addView(v, p) }.exceptionOrNull()
-        attached = failure == null
-        if (failure != null) android.util.Log.w("PetVisual", "overlay bubble window add failed", failure)
+    private fun moveToTarget(force: Boolean) {
+        val c = control ?: return
+        if (!force && targetX == lastX && targetY == lastY) return
+        lastX = targetX
+        lastY = targetY
+        runCatching { c.moveTo(targetX.toFloat(), targetY.toFloat(), false) }
     }
 
-    private fun updateWindow(x: Int, y: Int, w: Int, h: Int, alpha: Float, touchable: Boolean, focusable: Boolean) {
+    private fun applyWindow(alpha: Float, touchable: Boolean, focusable: Boolean) {
+        val f = props ?: return
+        f.alpha = alpha
+        f.touchable = touchable
+        f.focusable = focusable
+        f.softInputMode = if (focusable) FX_SOFT_INPUT_FOCUSED else FX_SOFT_INPUT_NONE
+        f.apply()
+    }
+
+    /**
+     * Resizes the FlutterView. With [reveal], the window stays invisible until the new size has
+     * actually been laid out (see [onContentLaidOut]), so a card never flashes at the stale size/pos.
+     */
+    private fun setContentSize(w: Int, h: Int, reveal: Boolean) {
         val v = view ?: return
-        val p = params ?: return
-        val allowFocus = touchable && focusable
-        p.x = x
-        p.y = y
-        p.width = w.coerceAtLeast(1)
-        p.height = h.coerceAtLeast(1)
-        p.flags = flagsFor(touchable, allowFocus)
-        p.alpha = alpha
-        p.softInputMode = if (allowFocus) {
-            WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        val lp = v.layoutParams
+        val next = (lp as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(w, h)
+        val changed = next.width != w || next.height != h
+        if (changed) {
+            next.width = w
+            next.height = h
+            v.layoutParams = next
+            v.requestLayout()
+        }
+        if (!reveal) {
+            revealPending = false
+            return
+        }
+        if (!changed && v.width == w && v.height == h) {
+            revealPending = false
+            moveToTarget(force = true)
+            applyWindow(
+                alpha = 1f,
+                touchable = true,
+                focusable = currentKind == "view" && focusRequested,
+            )
         } else {
-            WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+            revealPending = true
+            applyWindow(alpha = 0f, touchable = false, focusable = false)
         }
-        if (attached) runCatching { wm.updateViewLayout(v, p) }
     }
 
-    private fun flagsFor(touchable: Boolean, focusable: Boolean): Int {
-        var flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        if (!touchable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-        return flags
-    }
-
-    private fun baseParams(w: Int, h: Int): WindowManager.LayoutParams =
-        WindowManager.LayoutParams(
-            w,
-            h,
-            overlayType(),
-            flagsFor(touchable = false, focusable = false),
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            setCanPlayMoveAnimation(false)
-            alpha = 0f
+    /**
+     * FlutterView finished a layout pass (FloatingX reports the new content size): after an anchor
+     * relayout, put the window back on the exact top-left we computed and reveal it if pending.
+     */
+    private fun onContentLaidOut() {
+        val v = view ?: return
+        if (v.width <= 0 || v.height <= 0) return
+        lastX = targetX
+        lastY = targetY
+        runCatching { control?.moveTo(targetX.toFloat(), targetY.toFloat(), false) }
+        if (revealPending) {
+            revealPending = false
+            applyWindow(
+                alpha = 1f,
+                touchable = true,
+                focusable = currentKind == "view" && focusRequested,
+            )
         }
-
-    @Suppress("DEPRECATION")
-    private fun overlayType(): Int =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        else WindowManager.LayoutParams.TYPE_PHONE
+    }
 
     companion object {
         private const val CHANNEL = "deepy/pet_visual"

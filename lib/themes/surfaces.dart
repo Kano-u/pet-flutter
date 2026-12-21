@@ -218,6 +218,42 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
     GlassTier.pill => pill,
   };
 
+  /// 悬浮窗（桌宠消息气泡旁的 dsh-ui 卡片）没有页面渐变垫在下面：
+  /// 半透明玻璃会直接透出别的应用，字看不清。换成不透明表面并给卡片
+  /// 加上柔和投影，叠在任意内容上都保持对比度。
+  DshSurfaces forOverlay(Brightness brightness) {
+    final dark = brightness == Brightness.dark;
+    final cardFill = dark ? const Color(0xFF232832) : const Color(0xFFFBFCFE);
+    final sheetFill = dark ? const Color(0xFF262C37) : const Color(0xFFF7F9FD);
+    final pillFill = dark ? const Color(0xFF2F3543) : const Color(0xFFEFF3FA);
+    final cardShadows = [
+      BoxShadow(
+        color: dark ? const Color(0x66000000) : const Color(0x1F0B152D),
+        blurRadius: 18,
+        offset: const Offset(0, 5),
+      ),
+      BoxShadow(
+        color: dark ? const Color(0x40000000) : const Color(0x140B152D),
+        blurRadius: 4,
+        offset: const Offset(0, 1),
+      ),
+    ];
+    GlassStyle solid(GlassStyle style, Color fill, {List<BoxShadow>? shadows}) => style.copyWith(
+      fill: fill,
+      fallbackFill: fill,
+      blurSigma: 0,
+      saturation: 1,
+      shadows: shadows ?? style.shadows,
+    );
+    return copyWith(
+      blurEnabled: false,
+      chrome: solid(chrome, cardFill, shadows: cardShadows),
+      sheet: solid(sheet, sheetFill, shadows: cardShadows),
+      card: solid(card, cardFill, shadows: cardShadows),
+      pill: solid(pill, pillFill),
+    );
+  }
+
   /// 浅色:晨雾渐变 + 白玻璃。渐变、阴影、实色兜底跟配色的中性色走;
   /// 玻璃本身是白的,高光也是白的 —— 换了配色,玻璃还是玻璃。
   factory DshSurfaces.light(AppAccent accent, {bool blurEnabled = true, bool hasWallpaper = false}) {

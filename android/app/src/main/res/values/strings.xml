@@ -44,6 +44,8 @@
     <string name="menu_hide_hour_short">隐藏一会</string>
     <string name="menu_settings">宠物设置</string>
     <string name="menu_settings_short">宠物设置</string>
+    <string name="menu_close_pet">关闭桌宠</string>
+    <string name="menu_close_pet_short">关闭</string>
     <string name="hide_to_tomorrow_hint">松手后隐藏至明天</string>
 
     <string name="bubble_welcome">你好呀，我来陪你啦～</string>

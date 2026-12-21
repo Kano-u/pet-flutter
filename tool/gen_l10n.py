@@ -81,7 +81,8 @@ def main() -> int:
         def repl(m):
             inner = m.group(2)
             om = re.search(r"other\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", inner, re.S)
-            return "{" + om.group(1) + "}" if om else ""
+            # 只取 other 分支正文：外层 ICU 复数花括号不能留下来（否则 `天` 会变成 `{天}`）。
+            return om.group(1) if om else ""
 
         previous = None
         while previous != value:

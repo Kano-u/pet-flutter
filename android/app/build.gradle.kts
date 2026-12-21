@@ -49,6 +49,9 @@ flutter {
 dependencies {
     // 引擎（复用 D:\2\pet）用的 androidx 核心：通知/前台服务/权限。
     implementation("androidx.core:core-ktx:1.17.0")
+    // 悬浮窗容器：宠物 / 长按轮盘 / 拖拽隐藏目标 / Flutter 消息气泡共用 FloatingX 的 SystemHost。
+    implementation("io.github.petterpx:floatingx-core:3.0.0")
+    implementation("io.github.petterpx:floatingx-system:3.0.0")
     // 引擎单测（从 D:\2\pet 原样搬来）：MCP 协议/http、状态机与交互规则。
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

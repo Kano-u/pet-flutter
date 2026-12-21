@@ -3,6 +3,7 @@
 // 收集卡片回答并通过 channel `deepy/pet_visual` 回传。
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -13,6 +14,7 @@ import '../chat/dsh_ui/dsh_ui_model.dart';
 import '../chat/dsh_ui/dsh_ui_reply.dart';
 import '../chat/dsh_ui/dsh_ui_scope.dart';
 import '../chat/dsh_ui/dsh_ui_widgets.dart';
+import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'overlay_palette.dart';
 
@@ -181,8 +183,23 @@ class _PetVisualHostState extends State<PetVisualHost> {
           _tailAt = at is num ? at.toDouble() : 0;
         });
         return null;
+      case 'validate':
+        // 原生 MCP 在显示前先问一遍：解析结果 invalid 时直接返回失败，而不是乐观报 displayed。
+        final source = call.arguments is Map ? (call.arguments as Map)['source'] : null;
+        if (source is! String) return null;
+        return _validateSource(source);
     }
     return null;
+  }
+
+  /// null when [raw] parses to a drawable view, else the issue text (path：message).
+  static String? _validateSource(String raw) {
+    final trimmed = _extractSource(raw);
+    if (trimmed.isEmpty) return appL10n.viewUiEmptyCode;
+    return switch (parseDshUi(trimmed)) {
+      DshUiParsed() => null,
+      DshUiInvalid(:final error) => error.toString(),
+    };
   }
 
   void _reportOnce(String key, Future<void> Function() report) {
@@ -227,6 +244,7 @@ class _PetVisualHostState extends State<PetVisualHost> {
       final state = _reply == null ? DshUiState.live : DshUiState(DshUiInteraction.answered, reply: _reply);
       final width = message.maxWidth;
       final height = message.maxHeight;
+      const closeBar = 34.0;
       child = DshUiScope(
         sessionId: 'pet',
         messageId: message.id,
@@ -246,45 +264,69 @@ class _PetVisualHostState extends State<PetVisualHost> {
           },
           child: SizedBox(
             width: width,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: height),
-              child: SingleChildScrollView(
-                primary: false,
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: content,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SizedBox(
+                  height: closeBar,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: _OverlayCloseButton(
+                      key: const ValueKey('pet-view-close'),
+                      palette: palette,
+                      onTap: () => unawaited(_invoke('dismiss', {'id': message.id})),
+                    ),
+                  ),
                 ),
-              ),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: math.max(120.0, height - closeBar)),
+                  child: SingleChildScrollView(
+                    primary: false,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: content,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
       );
     } else {
       final text = message.text ?? '';
-      child = PetTextBubble(
-        key: ValueKey('pet-bubble-${message.id}'),
-        text: text,
-        tail: _tail,
-        tailAt: _tailAt,
-        palette: palette,
-        onCardSize: (w, h) {
-          _reportOnce(
-            '${message.id}:$w:$h',
-            () => _invoke('size', {
-              'id': message.id,
-              'kind': 'text',
-              'w': w,
-              'h': h,
-              'tailPx': PetBubbleMetrics.tailH,
-              'shadePx': PetBubbleMetrics.shade,
-            }),
-          );
-        },
+      child = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(_invoke('dismiss', {'id': message.id})),
+        child: PetTextBubble(
+          key: ValueKey('pet-bubble-${message.id}'),
+          text: text,
+          tail: _tail,
+          tailAt: _tailAt,
+          palette: palette,
+          onCardSize: (w, h) {
+            _reportOnce(
+              '${message.id}:$w:$h',
+              () => _invoke('size', {
+                'id': message.id,
+                'kind': 'text',
+                'w': w,
+                'h': h,
+                'tailPx': PetBubbleMetrics.tailH,
+                'shadePx': PetBubbleMetrics.shade,
+              }),
+            );
+          },
+        ),
       );
     }
     return Material(
       type: MaterialType.transparency,
-      child: Align(alignment: Alignment.topLeft, child: child),
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: _PopupReveal(key: ValueKey('reveal-${message.id}'), child: child),
+      ),
     );
   }
 
@@ -310,6 +352,59 @@ class _PetVisualHostState extends State<PetVisualHost> {
       DshUiParsed() => '',
       DshUiInvalid(:final error) => appL10n.viewUiResendMessage(error),
     };
+  }
+}
+
+/// 新消息出现时的轻微放大；只动缩放、不动透明度——悬浮窗在后台时引擎可能暂停出帧，
+/// 停在半途的透明度会让气泡/卡片停在半透明状态。系统关了动画就直接显示。
+class _PopupReveal extends StatelessWidget {
+  const _PopupReveal({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (reduced) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (context, t, child) =>
+          Transform.scale(scale: 0.97 + 0.03 * t, alignment: Alignment.center, child: child),
+    );
+  }
+}
+
+/// 可视化卡片 / 选项 / 图表悬浮窗右上角的关闭键：点一下直接收起当前弹窗。
+class _OverlayCloseButton extends StatelessWidget {
+  const _OverlayCloseButton({super.key, required this.palette, required this.onTap});
+
+  final OverlayPalette palette;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: appL10n.commonClose,
+      child: Material(
+        color: palette.fill,
+        shape: CircleBorder(side: BorderSide(color: palette.stroke)),
+        elevation: 2,
+        shadowColor: palette.shadow,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 30,
+            height: 30,
+            child: Icon(AppIcons.close, size: 16, color: palette.ink),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -393,8 +488,10 @@ class _PetTextBubbleState extends State<PetTextBubble> {
     final direction = Directionality.of(context);
     final style = TextStyle(
       fontSize: PetBubbleMetrics.fontSize,
+      fontWeight: FontWeight.w500,
+      letterSpacing: 0.1,
       color: widget.palette.ink,
-      height: 1.2,
+      height: PetBubbleMetrics.lineHeight,
     );
     final painter = TextPainter(
       text: TextSpan(text: widget.text, style: style),
@@ -403,7 +500,8 @@ class _PetTextBubbleState extends State<PetTextBubble> {
       maxLines: PetBubbleMetrics.maxLines,
       ellipsis: '…',
     )..layout(maxWidth: PetBubbleMetrics.maxTextWidth);
-    final textW = painter.width;
+    // 向上取整再布局，避免亚像素宽度让文字在卡片里二次换行。
+    final textW = math.min(painter.width.ceilToDouble(), PetBubbleMetrics.maxTextWidth);
     final textH = painter.height;
     painter.dispose();
 
